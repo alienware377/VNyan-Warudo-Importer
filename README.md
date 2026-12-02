@@ -1,5 +1,7 @@
 # Warudo Importer for VNyan
 
+![Warudo Importer](docs/warudo-importer.png)
+
 Load `.warudo` character mods in VNyan and get the same feature set you would from a
 `.vsfavatar`: face and body tracking, expressions, hand gestures, chains and colliders, and
 the node graph. No repacking, no conversion step, no files patched on disk.
