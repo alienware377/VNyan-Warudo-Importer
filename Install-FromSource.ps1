@@ -354,7 +354,7 @@ foreach ($dep in @('VNyanInterface.dll', 'Newtonsoft.Json.dll')) {
 Info ""
 Info "Step 5: building the VRChat stub assemblies..."
 
-$distDir  = Join-Path $Root 'dist'
+$distDir  = Join-Path $Root 'WarudoImporter'
 $stubOuts = @()
 
 Push-Location -LiteralPath $Root
@@ -387,7 +387,7 @@ try {
 
         if (-not (Test-Path -LiteralPath $so)) { Fail "csc reported success but $leaf was not produced." }
 
-        # Keep dist\ (alongside the plugin outputs) up to date and install from
+        # Keep WarudoImporter\ (alongside the plugin outputs) up to date and install from
         # there, so what ships and what gets installed are the same bytes.
         New-Item -ItemType Directory -Force -Path $distDir | Out-Null
         Copy-Item -Force -LiteralPath $so -Destination (Join-Path $distDir $leaf)

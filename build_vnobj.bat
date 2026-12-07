@@ -4,7 +4,7 @@ REM Rebuilds the Warudo Importer VNyan plugin end to end:
 REM   1) compile WarudoImporter.dll with Unity's Roslyn compiler (build\build.rsp)
 REM   2) copy the DLL into the Unity build project's Assets\Plugins
 REM   3) build WarudoImporter.vnobj via Unity 2022.3.22f1 batchmode
-REM   4) stage both into dist\
+REM   4) stage both into WarudoImporter\
 
 set "PROJ=%~dp0"
 set "MGD=C:\Program Files\VNyan\VNyan_Data\Managed"
@@ -47,14 +47,14 @@ if exist "%VNOBJ%" del /Q "%VNOBJ%"
 if not exist "%VNOBJ%" ( echo [!] .vnobj build failed. See "%UBUILD%\build.log". & goto :fail )
 echo     ok: WarudoImporter.vnobj
 
-echo [4/4] Staging dist\ ...
-if not exist "%PROJ%dist" mkdir "%PROJ%dist"
-copy /Y "%DLL%"   "%PROJ%dist\" >nul
-copy /Y "%VNOBJ%" "%PROJ%dist\" >nul
-if not exist "%PROJ%dist\WarudoImporter.vnobj" ( echo [!] Staging failed. & goto :fail )
+echo [4/4] Staging WarudoImporter\ ...
+if not exist "%PROJ%WarudoImporter" mkdir "%PROJ%WarudoImporter"
+copy /Y "%DLL%"   "%PROJ%WarudoImporter\" >nul
+copy /Y "%VNOBJ%" "%PROJ%WarudoImporter\" >nul
+if not exist "%PROJ%WarudoImporter\WarudoImporter.vnobj" ( echo [!] Staging failed. & goto :fail )
 
 echo.
-echo *** Build complete. *** dist\ contains:
+echo *** Build complete. *** WarudoImporter\ contains:
 echo     WarudoImporter.dll    -^> VNyan\Items\Assemblies
 echo     WarudoImporter.vnobj  -^> VNyan\Items
 pause

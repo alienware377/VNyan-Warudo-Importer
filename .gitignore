@@ -10,7 +10,7 @@ _unitybuild/Assets/Plugins/WarudoImporter.dll*
 *.csproj
 *.sln
 
-# Intermediate compiler output; the shipped copies live in dist/
+# Intermediate compiler output; the shipped copies live in WarudoImporter/
 build/*.dll
 build/*.pdb
 vrcstubs/*.pdb

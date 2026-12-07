@@ -4,7 +4,7 @@ REM ===========================================================================
 REM  Warudo Importer: portable installer.
 REM  NO Unity, NO compiler, NO build required.
 REM
-REM  The files in dist\ are ALREADY built. The .vnobj was produced with Unity
+REM  The files in WarudoImporter\ are ALREADY built. The .vnobj was produced with Unity
 REM  2022.3.22f1 and loads fine on VNyan's 2022.3.62 runtime, so nothing has to
 REM  be compiled on this PC. This installer just lets you browse to your VNyan
 REM  folder and copies these four files in:
@@ -24,7 +24,7 @@ REM  VRChat-authored models fall back to generic auto-detected physics.
 REM
 REM  (The Unity Editor itself can't be bundled, since it's several gigabytes and its
 REM   license forbids redistribution, but it isn't needed here: the build
-REM   output it would produce is already in dist\. Only use INSTALL_BUILD.bat if
+REM   output it would produce is already in WarudoImporter\. Only use INSTALL_BUILD.bat if
 REM   the prebuilt bundle ever refuses to load.)
 REM ===========================================================================
 
@@ -33,7 +33,7 @@ REM  existence check, the unblock, the plain copy, the staging copy, the
 REM  elevated copy, the hash-verify and the summary below all pick it up.
 set "FILES=WarudoImporter.dll WarudoImporter.vnobj VRC.Dynamics.dll VRC.SDK3.Dynamics.PhysBone.dll"
 
-set "SRC=%~dp0dist"
+set "SRC=%~dp0WarudoImporter"
 set "STAGE=C:\VNyanInstallTemp"
 
 echo.
@@ -116,8 +116,8 @@ powershell -NoProfile -Command "foreach($f in '%FILES%'.Split(' ')){ Unblock-Fil
 
 REM --- verify by comparing hashes ------------------------------------------
 echo.
-echo Verifying installed files against dist\ ...
-powershell -NoProfile -Command "$ok=$true; foreach($f in '%FILES%'.Split(' ')){ $s=Join-Path '%SRC%' $f; $d=Join-Path '%DST%' $f; if(-not (Test-Path -LiteralPath $d)){ Write-Host ('  FAIL  ' + $f + ': not installed'); $ok=$false; continue }; $a=(Get-FileHash -LiteralPath $s).Hash; $b=(Get-FileHash -LiteralPath $d).Hash; if($a -eq $b){ Write-Host ('  PASS  ' + $f) } else { Write-Host ('  FAIL  ' + $f + ': installed copy does not match dist\'); $ok=$false } }; if($ok){ exit 0 } else { exit 1 }"
+echo Verifying installed files against WarudoImporter\ ...
+powershell -NoProfile -Command "$ok=$true; foreach($f in '%FILES%'.Split(' ')){ $s=Join-Path '%SRC%' $f; $d=Join-Path '%DST%' $f; if(-not (Test-Path -LiteralPath $d)){ Write-Host ('  FAIL  ' + $f + ': not installed'); $ok=$false; continue }; $a=(Get-FileHash -LiteralPath $s).Hash; $b=(Get-FileHash -LiteralPath $d).Hash; if($a -eq $b){ Write-Host ('  PASS  ' + $f) } else { Write-Host ('  FAIL  ' + $f + ': installed copy does not match WarudoImporter\'); $ok=$false } }; if($ok){ exit 0 } else { exit 1 }"
 set "VERIFY=%ERRORLEVEL%"
 
 rd /S /Q "%STAGE%" >nul 2>&1
@@ -144,9 +144,9 @@ pause
 exit /b 0
 
 :nodist
-echo *** A file is missing from dist\. All of these have to be there: ***
-for %%F in (%FILES%) do echo         dist\%%F
-echo     Keep INSTALL_PORTABLE.bat in the same folder as dist\.
+echo *** A file is missing from WarudoImporter\. All of these have to be there: ***
+for %%F in (%FILES%) do echo         WarudoImporter\%%F
+echo     Keep INSTALL_PORTABLE.bat in the same folder as WarudoImporter\.
 pause
 exit /b 1
 
@@ -180,7 +180,7 @@ exit /b 1
 
 :verifyfail
 echo.
-echo *** Verification FAILED: the files in VNyan do not match dist\. ***
+echo *** Verification FAILED: the files in VNyan do not match WarudoImporter\. ***
 echo     Most likely you declined the Administrator prompt, or VNyan was
 echo     reopened partway through. Close VNyan and run this again.
 pause

@@ -10,7 +10,7 @@ the node graph. No repacking, no conversion step, no files patched on disk.
 
 ## Install (one click)
 
-> **The prebuilt files in `dist/` load on VNyan's Unity 2022.3 runtime. You don't need Unity
+> **The prebuilt files in `WarudoImporter/` load on VNyan's Unity 2022.3 runtime. You don't need Unity
 > or a compiler.**
 
 1. Download or clone this repository.
@@ -19,7 +19,7 @@ the node graph. No repacking, no conversion step, no files patched on disk.
 3. Double-click **`INSTALL_PORTABLE.bat`**.
    It opens a folder browser so you can point it at your VNyan install, asks for
    Administrator permission if that folder needs it, then copies the files in and
-   hash-checks them against `dist/` (you'll see `PASS` per file).
+   hash-checks them against `WarudoImporter/` (you'll see `PASS` per file).
 4. Start VNyan, open the **Plugins** window, and click **Warudo Importer**.
 
 > **`INSTALL.bat`** is a shortcut for a VNyan in `C:\Program Files\VNyan`: it skips the
@@ -65,7 +65,9 @@ avoids that.
 5. **Import into VNyan**: the model loads as your avatar.
 
 When a newer release is out, an **Update** button appears in the window's title bar next to
-the close button. It opens the release page; nothing is downloaded on its own.
+the close button. Click it to see what's new and choose **Install update**: the zip is
+downloaded and checked, then installed when VNyan closes (Windows asks for permission once if
+VNyan is in `C:\Program Files`). Restart VNyan afterwards. The installers still work as before.
 
 The **Sway chains** section (Hair / Skirt / Tail / Ears / Breast / Misc) controls which bone
 chains get detected for the physics export described below.
@@ -312,13 +314,13 @@ because the result won't look like the model the author made.
 
 ## Rebuild from source
 
-The prebuilt `dist/` files should load on any VNyan 2022.3 install. If they don't (check
+The prebuilt `WarudoImporter/` files should load on any VNyan 2022.3 install. If they don't (check
 `Player.log` for a bundle-version error), rebuild against your own VNyan and Unity by
 running **`INSTALL_BUILD.bat`**. It picks your VNyan folder, finds your Unity, recompiles
 the DLL against your VNyan's assemblies, rebuilds the `.vnobj`, installs both, and
 hash-verifies the result.
 
-Requirements: the full source tree (`Scripts\`, `_unitybuild\`, `dist\`) and Unity 2022.3.x.
+Requirements: the full source tree (`Scripts\`, `_unitybuild\`, `WarudoImporter\`) and Unity 2022.3.x.
 Unity also supplies the Roslyn compiler the sources need. The in-box .NET Framework
 `csc.exe` is C# 5 and can't build them.
 
@@ -331,12 +333,12 @@ Unity.exe -batchmode -quit -nographics -projectPath "<repo>\_unitybuild" -execut
 
 `build\build.rsp` pulls its references straight from
 `C:\Program Files\VNyan\VNyan_Data\Managed`. `build_vnobj.bat` runs both steps and stages the
-output into `dist\`.
+output into `WarudoImporter\`.
 
 > **Note:** VNyan loads the autostart prefab by the addressable name `vnyanitem`, and the
 > prefab file must be named `VNyanTemp.prefab` (the saved root is renamed to match the file
 > name). The build script sets both. If you rebuild manually and the plugin button never
 > appears, check those two things first.
 
-After rebuilding by hand, copy the new `.dll` and `.vnobj` into `dist\` before running an
+After rebuilding by hand, copy the new `.dll` and `.vnobj` into `WarudoImporter\` before running an
 installer.

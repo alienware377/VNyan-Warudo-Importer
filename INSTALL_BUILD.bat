@@ -4,14 +4,14 @@ REM ===========================================================================
 REM  Build-from-source installer for the Warudo Importer.
 REM
 REM  Unlike INSTALL.bat / INSTALL_PORTABLE.bat (which copy the prebuilt files
-REM  from dist\), this one:
+REM  from WarudoImporter\), this one:
 REM    * lets YOU pick your own VNyan install folder with a file browser,
 REM    * recompiles WarudoImporter.dll against YOUR VNyan's assemblies,
 REM    * rebuilds WarudoImporter.vnobj with YOUR own Unity installation,
 REM    * then installs both into the VNyan folder you chose and verifies it.
 REM
 REM  Requirements on this PC:
-REM    * The full source tree (this folder, with Scripts\, _unitybuild\, dist\).
+REM    * The full source tree (this folder, with Scripts\, _unitybuild\, WarudoImporter\).
 REM    * Unity 2022.3.x installed (via Unity Hub is fine). Unity also supplies
 REM      the Roslyn C# compiler the sources need; the in-box .NET Framework
 REM      csc.exe is C# 5 and cannot build them.

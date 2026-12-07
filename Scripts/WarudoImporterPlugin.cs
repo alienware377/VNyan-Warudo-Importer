@@ -29,7 +29,7 @@ namespace WarudoImporter
         const string SETTINGS_ID = "WarudoImporter";
         const string LOG = "[WarudoImporter] ";
         // Released version of this build and the GitHub repo the update check reads.
-        const string VERSION = "v1.3.0";
+        const string VERSION = "v1.4.0";
         const string REPO = "alienware377/VNyan-Warudo-Importer";
 
         // Assigned by the AssetBundle build (WarudoImporterBuild.cs).

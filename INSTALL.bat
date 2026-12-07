@@ -5,7 +5,7 @@ REM  Warudo Importer: installer for a VNyan in C:\Program Files\VNyan.
 REM  If your VNyan lives somewhere else, use INSTALL_PORTABLE.bat instead,
 REM  which opens a folder picker.
 REM
-REM  Copies the prebuilt files from dist\ :
+REM  Copies the prebuilt files from WarudoImporter\ :
 REM      WarudoImporter.dll                -> VNyan\Items\Assemblies\WarudoImporter\
 REM      WarudoImporter.vnobj              -> VNyan\Items\Assemblies\WarudoImporter\
 REM      VRC.Dynamics.dll                  -> VNyan\Items\Assemblies\WarudoImporter\
@@ -37,7 +37,7 @@ REM  existence check, the staging copy, the unblock, the elevated copy, the
 REM  hash-verify and the summary below all pick it up.
 set "FILES=WarudoImporter.dll WarudoImporter.vnobj VRC.Dynamics.dll VRC.SDK3.Dynamics.PhysBone.dll"
 
-set "SRC=%~dp0dist"
+set "SRC=%~dp0WarudoImporter"
 set "VNYAN=C:\Program Files\VNyan"
 set "DST=%VNYAN%\Items\Assemblies\WarudoImporter"
 set "STAGE=C:\VNyanInstallTemp"
@@ -88,8 +88,8 @@ powershell -NoProfile -Command "Start-Process -FilePath '%CP%' -Verb RunAs -Wait
 
 REM --- 6) verify by comparing hashes ---------------------------------------
 echo.
-echo Verifying installed files against dist\ ...
-powershell -NoProfile -Command "$ok=$true; foreach($f in '%FILES%'.Split(' ')){ $s=Join-Path '%SRC%' $f; $d=Join-Path '%DST%' $f; if(-not (Test-Path -LiteralPath $d)){ Write-Host ('  FAIL  ' + $f + ': not installed'); $ok=$false; continue }; $a=(Get-FileHash -LiteralPath $s).Hash; $b=(Get-FileHash -LiteralPath $d).Hash; if($a -eq $b){ Write-Host ('  PASS  ' + $f) } else { Write-Host ('  FAIL  ' + $f + ': installed copy does not match dist\'); $ok=$false } }; if($ok){ exit 0 } else { exit 1 }"
+echo Verifying installed files against WarudoImporter\ ...
+powershell -NoProfile -Command "$ok=$true; foreach($f in '%FILES%'.Split(' ')){ $s=Join-Path '%SRC%' $f; $d=Join-Path '%DST%' $f; if(-not (Test-Path -LiteralPath $d)){ Write-Host ('  FAIL  ' + $f + ': not installed'); $ok=$false; continue }; $a=(Get-FileHash -LiteralPath $s).Hash; $b=(Get-FileHash -LiteralPath $d).Hash; if($a -eq $b){ Write-Host ('  PASS  ' + $f) } else { Write-Host ('  FAIL  ' + $f + ': installed copy does not match WarudoImporter\'); $ok=$false } }; if($ok){ exit 0 } else { exit 1 }"
 set "VERIFY=%ERRORLEVEL%"
 
 REM --- 7) clean up the staging folder --------------------------------------
@@ -108,9 +108,9 @@ pause
 exit /b 0
 
 :nodist
-echo *** A file is missing from dist\. All of these have to be there: ***
-for %%F in (%FILES%) do echo         dist\%%F
-echo     Keep INSTALL.bat in the same folder as dist\.
+echo *** A file is missing from WarudoImporter\. All of these have to be there: ***
+for %%F in (%FILES%) do echo         WarudoImporter\%%F
+echo     Keep INSTALL.bat in the same folder as WarudoImporter\.
 pause
 exit /b 1
 
@@ -140,7 +140,7 @@ exit /b 1
 
 :verifyfail
 echo.
-echo *** Verification FAILED: the files in VNyan do not match dist\. ***
+echo *** Verification FAILED: the files in VNyan do not match WarudoImporter\. ***
 echo     The most likely causes are: you declined the Administrator prompt,
 echo     or VNyan was reopened partway through. Close VNyan and try again.
 pause
