@@ -69,6 +69,7 @@ namespace WarudoImporter
             b.onClick.RemoveAllListeners();
             if (onClose != null) b.onClick.AddListener(onClose);
             r.SetAsLastSibling();
+            WindowPlacer.Attach(window);
             return b;
         }
 
@@ -1810,6 +1811,290 @@ try {
 }
 exit 0
 ";
+    }
+    #endregion
+
+    #region WindowPlacer
+    /// <summary>
+    /// Put on the root of every top-level plugin window by <see cref="PluginChrome.EnsureCloseX"/>.
+    /// Opens the window where the user left it (or at a free spot), keeps it on the canvas,
+    /// remembers where it was dragged to and raises it when it is clicked. Never throws.
+    /// </summary>
+    internal sealed class WindowPlacer : MonoBehaviour,
+        UnityEngine.EventSystems.IPointerDownHandler, UnityEngine.EventSystems.IEndDragHandler
+    {
+        const float Margin = 4f;        // gap kept to the canvas edge
+        const float Step = 32f;         // cascade offset
+        const float Wrap = 24f;         // where a wrapped cascade starts, from the canvas top-left
+        string key = "";
+        int madeFrame = -1;
+        bool placed;
+        Vector2 lastSize;
+        GameObject lastSelected;
+        bool warned;
+
+        /// <summary>Called from EnsureCloseX. Safe to call more than once.</summary>
+        internal static void Attach(RectTransform window)
+        {
+            try
+            {
+                if (window == null || window.parent == null) return;
+                RectTransform parent = window.parent as RectTransform;
+                if (parent == null) return;
+                // a popup that lives inside another of our windows keeps its own place
+                if (parent.Find(PluginChrome.CloseXName) != null) return;
+                WindowPlacer p = window.GetComponent<WindowPlacer>();
+                if (p != null) return;
+                p = window.gameObject.AddComponent<WindowPlacer>();
+                string n = window.name;
+                if (n.EndsWith("(Clone)")) n = n.Substring(0, n.Length - 7);
+                p.key = n.Trim();
+                MakeOpaque(window);
+            }
+            catch (Exception e) { Debug.LogWarning("[WindowPlacer] attach failed: " + e.Message); }
+        }
+
+        // A background that is a little see-through lets the text of a window behind it show.
+        static void MakeOpaque(RectTransform window)
+        {
+            Image img = window.GetComponent<Image>();
+            if (img == null) return;
+            Color c = img.color;
+            if (c.a < 1f && c.a >= 0.9f) { c.a = 1f; img.color = c; }
+        }
+
+        void Awake() { madeFrame = Time.frameCount; }
+
+        void OnEnable()
+        {
+            lastSelected = CurrentSelected();
+            // the window is made and hidden in the same frame: nothing to place yet
+            if (Time.frameCount == madeFrame) return;
+            Place();
+        }
+
+        void Update()
+        {
+            try
+            {
+                if (!placed && Time.frameCount != madeFrame) Place();
+                RectTransform parent = transform.parent as RectTransform;
+                if (parent != null)
+                {
+                    Vector2 sz = parent.rect.size;
+                    if (sz != lastSize)
+                    {
+                        bool first = lastSize.x <= 0f;
+                        lastSize = sz;
+                        if (!first) ClampNow();
+                    }
+                }
+                // a press on a button, slider, box or list is taken by that control and never
+                // reaches OnPointerDown, but it does become the selected object
+                GameObject sel = CurrentSelected();
+                if (sel != lastSelected)
+                {
+                    lastSelected = sel;
+                    if (sel != null && sel.transform.IsChildOf(transform)) Raise();
+                }
+            }
+            catch (Exception e) { Warn(e); }
+        }
+
+        public void OnPointerDown(UnityEngine.EventSystems.PointerEventData e)
+        {
+            try { Raise(); } catch (Exception ex) { Warn(ex); }
+        }
+
+        public void OnEndDrag(UnityEngine.EventSystems.PointerEventData e)
+        {
+            try
+            {
+                ClampNow();
+                RectTransform parent = transform.parent as RectTransform;
+                if (parent != null) Save(key, CentreOffset((RectTransform)transform, parent));
+            }
+            catch (Exception ex) { Warn(ex); }
+        }
+
+        void Warn(Exception e)
+        {
+            if (warned) return;
+            warned = true;
+            Debug.LogWarning("[WindowPlacer] " + key + ": " + e.Message);
+        }
+
+        static GameObject CurrentSelected()
+        {
+            UnityEngine.EventSystems.EventSystem es = UnityEngine.EventSystems.EventSystem.current;
+            return es != null ? es.currentSelectedGameObject : null;
+        }
+
+        void Raise()
+        {
+            Transform p = transform.parent;
+            if (p != null && transform.GetSiblingIndex() != p.childCount - 1) transform.SetAsLastSibling();
+        }
+
+        // ------------------------------------------------------------ placing
+
+        void Place()
+        {
+            placed = true;
+            try
+            {
+                RectTransform rt = (RectTransform)transform;
+                RectTransform parent = rt.parent as RectTransform;
+                if (parent == null) return;
+                MakeOpaque(rt);
+                lastSize = parent.rect.size;
+                Vector2 offset;
+                string how;
+                if (Load(key, out offset)) how = "saved";
+                else offset = FreeSpot(rt, parent, out how);
+                SetCentre(rt, parent, offset);
+                ClampNow();
+                Vector2 o = CentreOffset(rt, parent);
+                Debug.Log("[" + key + "] window placed at " + Mathf.RoundToInt(o.x) + "," + Mathf.RoundToInt(o.y) + " (" + how + ")");
+            }
+            catch (Exception e) { Warn(e); }
+        }
+
+        // Alone: the middle of the canvas. Otherwise one step down and right of the top left corner of the
+        // window that is on top; past the canvas edge it starts again at the canvas top left.
+        static Vector2 FreeSpot(RectTransform self, RectTransform parent, out string how)
+        {
+            List<RectTransform> open = new List<RectTransform>();
+            RectTransform top = null;
+            for (int i = parent.childCount - 1; i >= 0; i--)
+            {
+                RectTransform c = parent.GetChild(i) as RectTransform;
+                if (c == null || c == self || !c.gameObject.activeInHierarchy) continue;
+                if (c.Find(PluginChrome.CloseXName) == null) continue;
+                open.Add(c);
+                if (top == null) top = c;
+            }
+            if (top == null) { how = "centre"; return Vector2.zero; }
+            how = "free spot";
+            Vector2 half = HalfSize(self);
+            Rect pr = parent.rect;
+            Vector2 topLeft = Centre(top) + new Vector2(-HalfSize(top).x, HalfSize(top).y) + new Vector2(Step, -Step);
+            for (int tries = 0; tries < 16; tries++)
+            {
+                if (topLeft.x + 2f * half.x > pr.xMax - Margin || topLeft.y - 2f * half.y < pr.yMin + Margin)
+                    topLeft = new Vector2(pr.xMin + Wrap, pr.yMax - Wrap);
+                bool taken = false;
+                for (int k = 0; k < open.Count; k++)
+                {
+                    Vector2 o = Centre(open[k]) + new Vector2(-HalfSize(open[k]).x, HalfSize(open[k]).y);
+                    if (Mathf.Abs(o.x - topLeft.x) < 1f && Mathf.Abs(o.y - topLeft.y) < 1f) { taken = true; break; }
+                }
+                if (!taken) break;
+                topLeft += new Vector2(Step, -Step);
+            }
+            Vector2 centre = topLeft + new Vector2(half.x, -half.y);
+            return centre - (Vector2)pr.center;
+        }
+
+        // ------------------------------------------------------------ geometry (parent's local space)
+
+        static Vector2 HalfSize(RectTransform r)
+        {
+            Vector3 s = r.localScale;
+            return new Vector2(r.rect.width * Mathf.Abs(s.x), r.rect.height * Mathf.Abs(s.y)) * 0.5f;
+        }
+
+        static Vector2 Centre(RectTransform r)
+        {
+            Vector3 s = r.localScale;
+            return (Vector2)r.localPosition + new Vector2(r.rect.center.x * s.x, r.rect.center.y * s.y);
+        }
+
+        // where the window's middle is, measured from the middle of the canvas
+        static Vector2 CentreOffset(RectTransform r, RectTransform parent)
+        {
+            return Centre(r) - (Vector2)parent.rect.center;
+        }
+
+        static void SetCentre(RectTransform r, RectTransform parent, Vector2 offset)
+        {
+            Vector2 centre = offset + (Vector2)parent.rect.center;
+            Vector3 s = r.localScale;
+            Vector3 lp = r.localPosition;
+            r.localPosition = new Vector3(centre.x - r.rect.center.x * s.x, centre.y - r.rect.center.y * s.y, lp.z);
+        }
+
+        // Keeps the whole window on the canvas. A window larger than the canvas is pinned to its
+        // top left, so the title stays in reach.
+        void ClampNow()
+        {
+            RectTransform rt = (RectTransform)transform;
+            RectTransform parent = rt.parent as RectTransform;
+            if (parent == null) return;
+            Rect pr = parent.rect;
+            if (pr.width < 50f || pr.height < 50f) return;
+            Vector2 half = HalfSize(rt);
+            Vector2 c = Centre(rt);
+            float minX = pr.xMin + Margin + half.x, maxX = pr.xMax - Margin - half.x;
+            float minY = pr.yMin + Margin + half.y, maxY = pr.yMax - Margin - half.y;
+            float x = maxX < minX ? minX : Mathf.Clamp(c.x, minX, maxX);
+            float y = maxY < minY ? maxY : Mathf.Clamp(c.y, minY, maxY);
+            if (Mathf.Abs(x - c.x) < 0.01f && Mathf.Abs(y - c.y) < 0.01f) return;
+            SetCentre(rt, parent, new Vector2(x, y) - (Vector2)pr.center);
+        }
+
+        // ------------------------------------------------------------ the saved place (one small text file per window)
+
+        static string FileFor(string k)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < k.Length; i++)
+                sb.Append(char.IsLetterOrDigit(k[i]) || k[i] == '-' || k[i] == '_' ? k[i] : '_');
+            if (sb.Length == 0) sb.Append("window");
+            return Path.Combine(Path.Combine(Application.persistentDataPath, "WindowPlaces"), sb.ToString() + ".txt");
+        }
+
+        static bool Load(string k, out Vector2 offset)
+        {
+            offset = Vector2.zero;
+            try
+            {
+                string path = FileFor(k);
+                if (!File.Exists(path)) return false;
+                bool gotX = false, gotY = false;
+                float x = 0f, y = 0f;
+                string[] lines = File.ReadAllLines(path);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string l = lines[i].Trim();
+                    int eq = l.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string name = l.Substring(0, eq).Trim();
+                    float v;
+                    if (!float.TryParse(l.Substring(eq + 1).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) continue;
+                    if (float.IsNaN(v) || float.IsInfinity(v)) continue;
+                    if (name == "x") { x = v; gotX = true; }
+                    else if (name == "y") { y = v; gotY = true; }
+                }
+                if (!gotX || !gotY) return false;
+                offset = new Vector2(x, y);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        static void Save(string k, Vector2 offset)
+        {
+            try
+            {
+                string path = FileFor(k);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                string text = "x=" + offset.x.ToString("0.#", CultureInfo.InvariantCulture) + "\r\n" +
+                              "y=" + offset.y.ToString("0.#", CultureInfo.InvariantCulture) + "\r\n";
+                File.WriteAllText(path, text);
+            }
+            catch (Exception) { }
+        }
     }
     #endregion
 }
