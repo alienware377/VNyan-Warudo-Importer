@@ -1832,6 +1832,10 @@ exit 0
         Vector2 lastSize;
         GameObject lastSelected;
         bool warned;
+        float nextDropdownScan;
+        bool loggedDropdowns;
+        static Type tmpDropdownType;
+        static bool tmpLooked;
 
         /// <summary>Called from EnsureCloseX. Safe to call more than once.</summary>
         internal static void Attach(RectTransform window)
@@ -1889,6 +1893,7 @@ exit 0
                         if (!first) ClampNow();
                     }
                 }
+                if (placed && Time.unscaledTime >= nextDropdownScan) FixDropdowns();
                 // a press on a button, slider, box or list is taken by that control and never
                 // reaches OnPointerDown, but it does become the selected object
                 GameObject sel = CurrentSelected();
@@ -1956,6 +1961,7 @@ exit 0
                 ClampNow();
                 Vector2 o = CentreOffset(rt, parent);
                 Debug.Log("[" + key + "] window placed at " + Mathf.RoundToInt(o.x) + "," + Mathf.RoundToInt(o.y) + " (" + how + ")");
+                FixDropdowns();
             }
             catch (Exception e) { Warn(e); }
         }
@@ -1994,6 +2000,77 @@ exit 0
             }
             Vector2 centre = topLeft + new Vector2(half.x, -half.y);
             return centre - (Vector2)pr.center;
+        }
+
+        // ------------------------------------------------------------ dropdown lists
+
+        // The list of a dropdown made with the default skin has a light background; its item text is
+        // white unless the plugin changed it. Light text on a light list cannot be read, so such an item
+        // text gets the caption's colour (or dark grey). Dark-themed lists are never touched.
+        void FixDropdowns()
+        {
+            nextDropdownScan = Time.unscaledTime + 2f;
+            try
+            {
+                int n = 0;
+                Dropdown[] dds = GetComponentsInChildren<Dropdown>(true);
+                for (int i = 0; i < dds.Length; i++)
+                    if (FixList(dds[i].itemText, dds[i].captionText, dds[i].template)) n++;
+                Type tmp = TmpDropdown();
+                if (tmp != null)
+                {
+                    Component[] arr = GetComponentsInChildren(tmp, true);
+                    for (int i = 0; i < arr.Length; i++)
+                        if (FixList(Member(arr[i], "itemText") as Graphic, Member(arr[i], "captionText") as Graphic,
+                                    Member(arr[i], "template") as RectTransform)) n++;
+                }
+                if (n > 0 && !loggedDropdowns)
+                {
+                    loggedDropdowns = true;
+                    Debug.Log("[" + key + "] fixed " + n + " dropdown list(s)");
+                }
+            }
+            catch (Exception e) { Warn(e); }
+        }
+
+        static Type TmpDropdown()
+        {
+            if (!tmpLooked)
+            {
+                tmpLooked = true;
+                try
+                {
+                    System.Reflection.Assembly[] all = AppDomain.CurrentDomain.GetAssemblies();
+                    for (int i = 0; i < all.Length && tmpDropdownType == null; i++)
+                        tmpDropdownType = all[i].GetType("TMPro.TMP_Dropdown", false);
+                }
+                catch (Exception) { tmpDropdownType = null; }
+            }
+            return tmpDropdownType;
+        }
+
+        static object Member(object o, string name)
+        {
+            System.Reflection.PropertyInfo pi = o.GetType().GetProperty(name);
+            return pi != null ? pi.GetValue(o, null) : null;
+        }
+
+        static float Luma(Color c) { return 0.299f * c.r + 0.587f * c.g + 0.114f * c.b; }
+
+        static bool FixList(Graphic item, Graphic caption, RectTransform template)
+        {
+            if (item == null || Luma(item.color) <= 0.6f) return false;
+            Graphic bg = template != null ? template.GetComponent<Image>() : null;
+            if (bg == null)
+            {
+                Toggle t = item.GetComponentInParent<Toggle>();
+                if (t != null) bg = t.targetGraphic;
+            }
+            if (bg == null || bg.color.a < 0.3f || Luma(bg.color) <= 0.6f) return false;
+            Color ink = new Color(0.12f, 0.12f, 0.12f, 1f);
+            if (caption != null && Luma(caption.color) <= 0.6f) { ink = caption.color; ink.a = 1f; }
+            item.color = ink;
+            return true;
         }
 
         // ------------------------------------------------------------ geometry (parent's local space)
