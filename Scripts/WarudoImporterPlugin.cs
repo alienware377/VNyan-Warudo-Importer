@@ -45,6 +45,8 @@ namespace WarudoImporter
         AvatarPrep.Result prep;
         ModRestore.Result restore;
         string unityProjectPath;
+        string lastDir;                   // folder the file picker opens in next time
+        List<RecentFiles.Entry> recent = new List<RecentFiles.Entry>();
         VsfAvatarExport.Job exportJob;
         Texture2D coverTex;
         readonly Dictionary<HumanBodyBones, string> boneOverrides = new Dictionary<HumanBodyBones, string>();
@@ -69,6 +71,11 @@ namespace WarudoImporter
         RectTransform tipBubbleRt;   // cached so the hover check does not GetComponent per frame
         string tipOwner;
         float tipLeaveAt = -1f;
+
+        // Recent files overlay.
+        GameObject recentPanel;
+        RectTransform recentList;
+        Button recentClearBtn;
 
         // Picker overlay (bone assignment).
         GameObject pickerWindow;
@@ -150,9 +157,14 @@ namespace WarudoImporter
 
         void OnBrowse()
         {
-            string start = string.IsNullOrEmpty(selectedPath)
-                ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-                : Path.GetDirectoryName(selectedPath);
+            // Open where the last file came from, then next to the current file, then the home folder.
+            string start = RecentFiles.ExistingDir(lastDir);
+            if (start == null && !string.IsNullOrEmpty(selectedPath))
+            {
+                try { start = RecentFiles.ExistingDir(Path.GetDirectoryName(selectedPath)); }
+                catch { }
+            }
+            if (start == null) start = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
             string pick = null;
             try { pick = NativeFileDialog.OpenFile("Choose a Warudo model", start, "Warudo mods (*.warudo)", "*.warudo"); }
@@ -166,8 +178,29 @@ namespace WarudoImporter
             }
             if (string.IsNullOrEmpty(pick)) return;
 
-            selectedPath = pick;
-            if (fileLabel != null) fileLabel.text = Path.GetFileName(pick);
+            LoadFromPath(pick);
+        }
+
+        /// <summary>
+        /// The one way a file gets loaded, whether it came from the file picker or from the
+        /// recent files list: remember it, then unpack and analyze it.
+        /// </summary>
+        void LoadFromPath(string path)
+        {
+            selectedPath = path;
+            if (fileLabel != null) fileLabel.text = Path.GetFileName(path);
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) lastDir = dir;
+            }
+            catch { }
+            try
+            {
+                RecentFiles.Add(recent, path);
+                Debug.Log(LOG + "Recent files: added " + Path.GetFileName(path) + " (" + recent.Count + " in the list).");
+            }
+            catch (Exception e) { Debug.LogWarning(LOG + "recent list: " + e.Message); }
             SaveSettings();
             Analyze();
         }
@@ -601,6 +634,7 @@ namespace WarudoImporter
             WireButton("Button_ChainsNone", delegate { SetAllChains(false); });
             AddVsfAvatarButton();
             AddCloseButtons();
+            AddRecentFiles();
 
             BindToggle("Toggle_StripAnimators", prepOptions.stripNestedAnimators,
                        delegate (bool v) { prepOptions.stripNestedAnimators = v; SaveSettings(); });
@@ -628,6 +662,7 @@ namespace WarudoImporter
 
         void OnClose()
         {
+            CloseRecent();
             if (window != null) window.SetActive(false);
         }
 
@@ -648,6 +683,174 @@ namespace WarudoImporter
                 PluginChrome.EnsureCloseX(prt, ClosePicker, uiFont);
                 PluginChrome.HideOtherClose(prt, "Button_PickerClose");
             }
+        }
+
+        // ----- recent files -----
+
+        /// <summary>
+        /// A "Recent files" button at the right end of the file row, plus the overlay it opens.
+        /// Both are built here so the .vnobj does not have to be rebuilt.
+        /// </summary>
+        void AddRecentFiles()
+        {
+            try
+            {
+                Button browse = Find<Button>("Button_Browse");
+                if (browse == null || fileLabel == null || window == null) return;
+                RectTransform brt = browse.GetComponent<RectTransform>();
+                RectTransform lrt = fileLabel.rectTransform;
+
+                const float bw = 92f;
+                float right = lrt.anchoredPosition.x + lrt.sizeDelta.x;
+                lrt.sizeDelta = new Vector2(lrt.sizeDelta.x - bw - 6f, lrt.sizeDelta.y);
+                fileLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+                fileLabel.verticalOverflow = VerticalWrapMode.Truncate;
+
+                Button open = MakeButton(browse.transform.parent, "Button_Recent", "Recent files",
+                                         right - bw, -brt.anchoredPosition.y, bw, brt.sizeDelta.y);
+                open.onClick.AddListener(ToggleRecent);
+
+                RectTransform wrt = window.GetComponent<RectTransform>();
+                const float pw = 500f;
+                const float ph = 404f;
+                recentPanel = new GameObject("Panel_Recent", typeof(RectTransform));
+                RectTransform prt = recentPanel.GetComponent<RectTransform>();
+                prt.SetParent(wrt, false);
+                prt.anchorMin = new Vector2(0f, 1f); prt.anchorMax = new Vector2(0f, 1f); prt.pivot = new Vector2(0f, 1f);
+                prt.sizeDelta = new Vector2(pw, ph);
+                prt.anchoredPosition = new Vector2((wrt.rect.width - pw) * 0.5f, -72f);
+                Image bg = recentPanel.AddComponent<Image>();
+                bg.color = new Color(0.10f, 0.11f, 0.14f, 0.99f);
+
+                Text title = MakeLabel(prt, "Title", "Recent files", 10f, 6f, pw - 100f, 24f);
+                title.fontSize = 13; title.fontStyle = FontStyle.Bold;
+                Button close = MakeButton(prt, "Close", "Close", pw - 82f, 8f, 72f, 22f);
+                close.onClick.AddListener(CloseRecent);
+
+                GameObject listGo = new GameObject("RecentList", typeof(RectTransform));
+                recentList = listGo.GetComponent<RectTransform>();
+                recentList.SetParent(prt, false);
+                recentList.anchorMin = new Vector2(0f, 1f); recentList.anchorMax = new Vector2(0f, 1f); recentList.pivot = new Vector2(0f, 1f);
+                recentList.anchoredPosition = new Vector2(10f, -36f);
+                recentList.sizeDelta = new Vector2(pw - 20f, RecentFiles.Max * 40f);
+
+                recentClearBtn = MakeButton(prt, "Clear", "Clear list", 10f, ph - 34f, 90f, 24f);
+                recentClearBtn.onClick.AddListener(ClearRecent);
+                Text hint = MakeLabel(prt, "Hint", "Loads the file just like Browse does. The x only removes it from this list.",
+                                      110f, ph - 36f, pw - 120f, 28f);
+                hint.fontSize = 10;
+                hint.color = new Color(0.62f, 0.65f, 0.72f);
+
+                recentPanel.SetActive(false);
+            }
+            catch (Exception e) { Debug.LogWarning(LOG + "recent files UI: " + e.Message); }
+        }
+
+        void ToggleRecent()
+        {
+            if (recentPanel == null) return;
+            if (recentPanel.activeSelf) { CloseRecent(); return; }
+            RebuildRecent();
+            recentPanel.SetActive(true);
+            recentPanel.transform.SetAsLastSibling();
+        }
+
+        void CloseRecent()
+        {
+            if (recentPanel != null) recentPanel.SetActive(false);
+        }
+
+        void ClearRecent()
+        {
+            recent.Clear();
+            SaveSettings();
+            RebuildRecent();
+            Debug.Log(LOG + "Recent files: list cleared.");
+        }
+
+        void RebuildRecent()
+        {
+            if (recentList == null) return;
+            try
+            {
+                ClearChildren(recentList);
+                if (recentClearBtn != null) recentClearBtn.interactable = recent.Count > 0;
+                if (recent.Count == 0)
+                {
+                    MakeLabel(recentList, "Empty", "Nothing here yet. Files you load will show up here.",
+                              4f, 6f, recentList.rect.width - 8f, 22f);
+                    return;
+                }
+
+                float w = recentList.rect.width;
+                Color good = new Color(0.88f, 0.9f, 0.95f);
+                Color dim = new Color(0.52f, 0.54f, 0.58f);
+                for (int i = 0; i < recent.Count; i++)
+                {
+                    string path = recent[i].path;
+                    bool exists = false;
+                    try { exists = File.Exists(path); } catch { }
+                    float y = i * 40f;
+
+                    if (i % 2 == 0)
+                    {
+                        GameObject stripe = new GameObject("Stripe", typeof(RectTransform));
+                        RectTransform srt = stripe.GetComponent<RectTransform>();
+                        srt.SetParent(recentList, false);
+                        srt.anchorMin = new Vector2(0f, 1f); srt.anchorMax = new Vector2(0f, 1f); srt.pivot = new Vector2(0f, 1f);
+                        srt.anchoredPosition = new Vector2(0f, -y);
+                        srt.sizeDelta = new Vector2(w, 40f);
+                        Image si = stripe.AddComponent<Image>();
+                        si.color = new Color(1f, 1f, 1f, 0.04f);
+                        si.raycastTarget = false;
+                    }
+
+                    string name; string folder;
+                    try { name = Path.GetFileName(path); folder = Path.GetDirectoryName(path); }
+                    catch { name = path; folder = ""; }
+
+                    Button load = MakeButton(recentList, "Load_" + i, "Load", 4f, y + 6f, 56f, 28f);
+                    load.interactable = exists;
+                    string captured = path;
+                    load.onClick.AddListener(delegate { LoadRecent(captured); });
+
+                    Text nameLbl = MakeLabel(recentList, "Name", name, 68f, y + 3f, w - 68f - 32f, 18f);
+                    nameLbl.fontStyle = FontStyle.Bold;
+                    nameLbl.horizontalOverflow = HorizontalWrapMode.Overflow;
+                    nameLbl.color = exists ? good : dim;
+
+                    string when = RecentFiles.DateText(recent[i].loaded);
+                    string sub = exists
+                        ? RecentFiles.Shorten(folder, 52) + "   |   " + when
+                        : "file moved or deleted   |   was " + RecentFiles.Shorten(folder, 34);
+                    Text subLbl = MakeLabel(recentList, "Sub", sub, 68f, y + 21f, w - 68f - 32f, 16f);
+                    subLbl.fontSize = 10;
+                    subLbl.horizontalOverflow = HorizontalWrapMode.Overflow;
+                    subLbl.color = exists ? new Color(0.66f, 0.7f, 0.78f) : dim;
+
+                    Button rm = MakeButton(recentList, "Remove_" + i, "x", w - 26f, y + 8f, 22f, 22f);
+                    rm.onClick.AddListener(delegate { RemoveRecent(captured); });
+                }
+                SetContentHeight(recentList, recent.Count * 40f);
+            }
+            catch (Exception e) { Debug.LogWarning(LOG + "recent list: " + e.Message); }
+        }
+
+        void LoadRecent(string path)
+        {
+            bool exists = false;
+            try { exists = File.Exists(path); } catch { }
+            if (!exists) { RebuildRecent(); return; }   // it vanished since the list was drawn
+            CloseRecent();
+            Debug.Log(LOG + "Recent files: loading " + Path.GetFileName(path) + " from the list.");
+            LoadFromPath(path);
+        }
+
+        void RemoveRecent(string path)
+        {
+            RecentFiles.Remove(recent, path);
+            SaveSettings();
+            RebuildRecent();
         }
 
         // ----- bone mapping list -----
@@ -782,6 +985,17 @@ namespace WarudoImporter
                 if (s == null) return;
                 selectedPath = Get(s, "path", null);
                 unityProjectPath = Get(s, "unityProject", null);
+                lastDir = Get(s, RecentFiles.LastDirKey, null);
+                recent = RecentFiles.Parse(Get(s, RecentFiles.SettingsKey, null));
+                // Settings from before the list existed: start it with the file used last time.
+                if (recent.Count == 0 && !string.IsNullOrEmpty(selectedPath) && File.Exists(selectedPath))
+                {
+                    RecentFiles.Entry first = new RecentFiles.Entry();
+                    first.path = selectedPath; first.loaded = 0;
+                    recent.Add(first);
+                }
+                Debug.Log(LOG + "Recent files: " + recent.Count + " in the list" +
+                          (string.IsNullOrEmpty(lastDir) ? "" : ", picker folder " + lastDir) + ".");
                 VsfAvatarExport.ConfiguredToolsetDir = Get(s, "toolsetDir", null);
                 prepOptions.stripNestedAnimators = GetBool(s, "stripAnimators", true);
                 prepOptions.disableConstraints = GetBool(s, "disableConstraints", true);
@@ -807,6 +1021,8 @@ namespace WarudoImporter
             {
                 Dictionary<string, string> s = new Dictionary<string, string>();
                 if (!string.IsNullOrEmpty(selectedPath)) s["path"] = selectedPath;
+                if (recent.Count > 0) s[RecentFiles.SettingsKey] = RecentFiles.Serialize(recent);
+                if (!string.IsNullOrEmpty(lastDir)) s[RecentFiles.LastDirKey] = lastDir;
                 s["stripAnimators"] = prepOptions.stripNestedAnimators ? "1" : "0";
                 s["disableConstraints"] = prepOptions.disableConstraints ? "1" : "0";
                 s["genColliders"] = genOptions.generateColliders ? "1" : "0";

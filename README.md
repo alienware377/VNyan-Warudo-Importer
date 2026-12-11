@@ -69,6 +69,16 @@ the close button. Click it to see what's new and choose **Install update**: the 
 downloaded and checked, then installed when VNyan closes (Windows asks for permission once if
 VNyan is in `C:\Program Files`). Restart VNyan afterwards. The installers still work as before.
 
+### Recent files
+
+Next to the file name there is a **Recent files** button. It lists the last 8 files you
+loaded, with their folder and the date and time you last loaded them. Click **Load** on a row
+to load that file exactly as if you had picked it with Browse. The **x** on a row removes it
+from the list (the file itself is never touched) and **Clear list** empties the list. A file
+that has been moved or deleted is greyed out and says "file moved or deleted". Browse also
+opens in the folder you used last time. The list is stored with the plugin's other settings,
+so older settings files still work.
+
 The **Sway chains** section (Hair / Skirt / Tail / Ears / Breast / Misc) controls which bone
 chains get detected for the physics export described below.
 

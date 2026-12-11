@@ -43,4 +43,5 @@
 "Scripts\PluginChrome.cs"
 "Scripts\NativeFileDialog.cs"
 "Scripts\VsfAvatarExport.cs"
+"Scripts\RecentFiles.cs"
 "Scripts\WarudoImporterPlugin.cs"
