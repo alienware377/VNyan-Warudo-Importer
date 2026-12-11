@@ -1162,7 +1162,7 @@ namespace WarudoImporter
                     {
                         try
                         {
-                            PluginBackup.Backup(r, p, " before restore");
+                            PluginBackup.Backup(r, p, " before restore", name);
                             PluginBackup.Stage(r, name, p);
                         }
                         catch (Exception e) { j.error = e.Message; }
@@ -2695,6 +2695,7 @@ exit 0
     internal static class PluginBackup
     {
         public const int KeepCount = 20, ListCount = 10;
+        public const long MaxBytes = 250L * 1024 * 1024;   // per plugin, the newest backup always stays
         const string StampFormat = "yyyy-MM-dd HH-mm-ss";
         const string PendingName = "pending";
         const string PendingNote = "_backup_name.txt";
@@ -2737,6 +2738,12 @@ exit 0
         /// <summary>Copies the config files into a new backup folder. Returns its name, or null when none of them exist.</summary>
         public static string Backup(string root, string[] paths, string suffix)
         {
+            return Backup(root, paths, suffix, null);
+        }
+
+        /// <param name="protect">A backup that pruning must not delete (the one about to be restored). May be null.</param>
+        public static string Backup(string root, string[] paths, string suffix, string protect)
+        {
             string[] names = StoredNames(paths);
             Directory.CreateDirectory(root);
             string work = Path.Combine(root, "_writing");
@@ -2751,14 +2758,41 @@ exit 0
             int k = 2;
             while (Directory.Exists(Path.Combine(root, name))) name = stamp + " (" + (k++) + ")";
             Directory.Move(work, Path.Combine(root, name));
-            Prune(root);
+            Prune(root, name, protect);
             return name;
         }
 
-        public static void Prune(string root)
+        /// <summary>
+        /// Keeps the newest KeepCount backups and, going from the newest, stops keeping once the plugin's
+        /// whole backup folder passes MaxBytes. The two named backups and "pending" are never deleted.
+        /// </summary>
+        public static void Prune(string root, string keep1, string keep2)
         {
             var all = Folders(root);
-            for (int i = KeepCount; i < all.Count; i++) DeleteDir(Path.Combine(root, all[i]));
+            long total = 0;
+            string pending = Path.Combine(root, PendingName);
+            if (Directory.Exists(pending)) total += DirSize(pending);
+            for (int i = 0; i < all.Count; i++)
+            {
+                string n = all[i];
+                bool must = n == keep1 || n == keep2;
+                string full = Path.Combine(root, n);
+                long size = DirSize(full);
+                if (!must && (i >= KeepCount || total + size > MaxBytes)) { DeleteDir(full); continue; }
+                total += size;
+            }
+        }
+
+        static long DirSize(string d)
+        {
+            long n = 0;
+            try
+            {
+                foreach (string f in Directory.GetFiles(d)) n += new FileInfo(f).Length;
+                foreach (string s in Directory.GetDirectories(d)) n += DirSize(s);
+            }
+            catch { }
+            return n;
         }
 
         // stamp folders, newest first
