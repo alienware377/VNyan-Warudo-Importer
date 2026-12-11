@@ -1824,6 +1824,7 @@ exit 0
         UnityEngine.EventSystems.IPointerDownHandler, UnityEngine.EventSystems.IEndDragHandler
     {
         const float Margin = 4f;        // gap kept to the canvas edge
+        const float HiddenLimit = 0.87f; // share of a window off the canvas before it is brought back
         const float Step = 32f;         // cascade offset
         const float Wrap = 24f;         // where a wrapped cascade starts, from the canvas top-left
         string key = "";
@@ -2101,8 +2102,9 @@ exit 0
             r.localPosition = new Vector3(centre.x - r.rect.center.x * s.x, centre.y - r.rect.center.y * s.y, lp.z);
         }
 
-        // Keeps the whole window on the canvas. A window larger than the canvas is pinned to its
-        // top left, so the title stays in reach.
+        // Brings a window that is almost entirely off the canvas back into full view. One that only
+        // hangs over an edge (parked half out of the way) is left where it is. A window larger than
+        // the canvas is pinned to its top left, so the title stays in reach.
         void ClampNow()
         {
             RectTransform rt = (RectTransform)transform;
@@ -2110,6 +2112,14 @@ exit 0
             if (parent == null) return;
             Rect pr = parent.rect;
             if (pr.width < 50f || pr.height < 50f) return;
+            // a window may hang off the edge; only pull it back when about 87% of it is out of sight
+            {
+                Vector2 hs = HalfSize(rt), cc = Centre(rt);
+                float ox = Mathf.Max(0f, Mathf.Min(cc.x + hs.x, pr.xMax) - Mathf.Max(cc.x - hs.x, pr.xMin));
+                float oy = Mathf.Max(0f, Mathf.Min(cc.y + hs.y, pr.yMax) - Mathf.Max(cc.y - hs.y, pr.yMin));
+                float area = 4f * hs.x * hs.y;
+                if (area > 0f && 1f - ox * oy / area < HiddenLimit) return;
+            }
             Vector2 half = HalfSize(rt);
             Vector2 c = Centre(rt);
             float minX = pr.xMin + Margin + half.x, maxX = pr.xMax - Margin - half.x;
