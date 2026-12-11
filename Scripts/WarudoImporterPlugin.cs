@@ -107,6 +107,8 @@ namespace WarudoImporter
             // good. Doing it here, at startup, covers every later import.
             DynamicBoneConvert.PreloadPhysicsAssemblies();
 
+            // A backup chosen with Restore is put back before the settings are first read.
+            PluginChrome.ApplyPendingRestore("WarudoImporter", BackupPaths());
             LoadSettings();
             SetupWindow();
             // "Update vX" button left of the X when GitHub has a newer release. Nothing else sits
@@ -635,6 +637,8 @@ namespace WarudoImporter
             AddVsfAvatarButton();
             AddCloseButtons();
             AddRecentFiles();
+            MakeRoomForBackupButtons();
+            PluginChrome.AddBackupButtons(window, "WarudoImporter", BackupPaths(), SaveSettings);
 
             BindToggle("Toggle_StripAnimators", prepOptions.stripNestedAnimators,
                        delegate (bool v) { prepOptions.stripNestedAnimators = v; SaveSettings(); });
@@ -658,6 +662,23 @@ namespace WarudoImporter
             BuildTooltips();
 
             window.SetActive(false);
+        }
+
+        /// <summary>The plugin's settings file. The extracted model cache next to it is not backed up.</summary>
+        static string[] BackupPaths()
+        {
+            return new string[] { Path.Combine(Application.persistentDataPath, SETTINGS_ID) };
+        }
+
+        /// <summary>
+        /// The window has no bottom button row, so Back up / Restore go in the bottom right corner.
+        /// Pull the status log's lower edge up a little so they do not sit on top of its last lines.
+        /// </summary>
+        void MakeRoomForBackupButtons()
+        {
+            RectTransform status = FindRect("StatusScrollView");
+            if (status == null || status.sizeDelta.y < 80f) return;
+            status.sizeDelta = new Vector2(status.sizeDelta.x, status.sizeDelta.y - 28f);
         }
 
         void OnClose()

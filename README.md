@@ -79,6 +79,8 @@ that has been moved or deleted is greyed out and says "file moved or deleted". B
 opens in the folder you used last time. The list is stored with the plugin's other settings,
 so older settings files still work.
 
+**Back up** and **Restore** (bottom right corner) save and bring back the plugin's settings, including the recent files list.
+
 The **Sway chains** section (Hair / Skirt / Tail / Ears / Breast / Misc) controls which bone
 chains get detected for the physics export described below.
 

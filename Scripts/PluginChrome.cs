@@ -939,6 +939,401 @@ namespace WarudoImporter
             t.raycastTarget = false;
             return t;
         }
+        // ------------------------------------------------------------------ back up / restore
+
+        const string BackupBtnName = "Btn_Backup";
+        const string RestoreBtnName = "Btn_Restore";
+        const string BackupHostName = "Backup_Host";
+        const string RestorePopupName = "Panel_RestorePopup";
+        const string BackupNoteName = "Label_BackupNote";
+
+        /// <summary>
+        /// Adds a small "Back up" and "Restore" button to the bottom row of <paramref name="window"/>
+        /// (call it after HideOtherClose, so the freed row is the one that is shared). Back up copies
+        /// <paramref name="configPaths"/> (files or folders) into
+        /// ...\VNyan\PluginBackups\&lt;pluginName&gt;\&lt;date time&gt;\ and keeps the newest 20. Restore lists the
+        /// newest 10 and stages the chosen one; it is put in place at the next start by
+        /// <see cref="ApplyPendingRestore"/>. <paramref name="saveNow"/> (may be null) runs first so the
+        /// backup has the current state. Safe to call more than once; never throws.
+        /// </summary>
+        public static void AddBackupButtons(GameObject window, string pluginName, string[] configPaths, Action saveNow)
+        {
+            try
+            {
+                if (window == null || string.IsNullOrEmpty(pluginName)) return;
+                RectTransform wrt = window.GetComponent<RectTransform>();
+                if (wrt == null) return;
+                Transform have = wrt.Find(BackupHostName);
+                BackupUi ui = have != null ? have.GetComponent<BackupUi>() : null;
+                if (ui != null) { ui.Setup(wrt, pluginName, configPaths, saveNow); return; }
+                GameObject host = new GameObject(BackupHostName, typeof(RectTransform));
+                host.GetComponent<RectTransform>().SetParent(wrt, false);
+                ui = host.AddComponent<BackupUi>();
+                ui.Setup(wrt, pluginName, configPaths, saveNow);
+                ui.BuildButtons();
+            }
+            catch (Exception e) { Debug.Log("[" + pluginName + "] backup buttons not added: " + e.Message); }
+        }
+
+        /// <summary>
+        /// Call at the start of the plugin, BEFORE it reads its config. When the user chose a backup with
+        /// Restore, copies its files over <paramref name="configPaths"/> and logs
+        /// "[plugin] restored backup name". Never throws.
+        /// </summary>
+        public static void ApplyPendingRestore(string pluginName, string[] configPaths)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(pluginName)) return;
+                string tag = "[" + pluginName + "] ";
+                string root = PluginBackup.RootFor(Application.persistentDataPath, pluginName);
+                string name = PluginBackup.ApplyPending(root, configPaths, delegate (string s) { Debug.Log(tag + s); });
+                if (name != null) Debug.Log(tag + "restored backup " + name);
+            }
+            catch (Exception e) { try { Debug.Log("[" + pluginName + "] restore failed: " + e.Message); } catch { } }
+        }
+
+        internal sealed class BackupUi : MonoBehaviour
+        {
+            RectTransform window;
+            string plugin = "", root = "";
+            string[] paths = new string[0];
+            Action saveNow;
+            Font font = null;   // null: the built-in font
+            GameObject popup;
+            RectTransform noteRt;
+            Text noteText;
+            float noteUntil;
+            float rowTop;
+            bool warned;
+
+            sealed class Job
+            {
+                public volatile bool done;
+                public string name, error;
+                public int kind;   // 1 = back up, 2 = restore
+            }
+            Job job;
+
+            public void Setup(RectTransform win, string pluginName, string[] configPaths, Action save)
+            {
+                window = win;
+                plugin = pluginName;
+                paths = configPaths != null ? (string[])configPaths.Clone() : new string[0];
+                saveNow = save;
+                root = PluginBackup.RootFor(Application.persistentDataPath, pluginName);
+            }
+
+            void Say(string s) { Debug.Log("[" + plugin + "] " + s); }
+
+            // ---- the two buttons in the bottom row
+
+            public void BuildButtons()
+            {
+                const float gapToRow = 6f, pair = 4f;
+                float L, R, top, bottom;
+                List<RectTransform> row = BottomRow(window, out L, out R, out top, out bottom);
+                float span = R - L;
+                float bw = 58f;
+                if (row.Count > 0 && span < 260f) bw = Mathf.Max(40f, (span * 0.45f - gapToRow - pair) * 0.5f);
+                float reserve = gapToRow + 2f * bw + pair;
+                float h = Mathf.Clamp(top - bottom, 20f, 34f);
+
+                if (row.Count > 0)
+                {
+                    float k = (span - reserve) / span;
+                    float sx = window.lossyScale.x / Mathf.Max(0.0001f, row[0].parent.lossyScale.x);
+                    foreach (RectTransform b in row)
+                    {
+                        Vector3[] c = new Vector3[4];
+                        b.GetWorldCorners(c);
+                        float l = window.InverseTransformPoint(c[0]).x, r = window.InverseTransformPoint(c[2]).x;
+                        float nl = L + (l - L) * k, nr = L + (r - L) * k;
+                        b.offsetMin = new Vector2(b.offsetMin.x + (nl - l) * sx, b.offsetMin.y);
+                        b.offsetMax = new Vector2(b.offsetMax.x + (nr - r) * sx, b.offsetMax.y);
+                    }
+                }
+                else
+                {
+                    R = window.rect.xMax - 10f;
+                    bottom = window.rect.yMin + 6f;
+                    top = bottom + h;
+                }
+                rowTop = bottom + h;
+                PlaceButton("Back up", R - bw - pair - bw, R - bw - pair, bottom, h, delegate { OnBackup(); });
+                PlaceButton("Restore", R - bw, R, bottom, h, delegate { OnRestore(); });
+            }
+
+            // bottom-right anchored, so the buttons stay in the corner whatever the window does
+            void PlaceButton(string label, float left, float right, float bottom, float h, UnityAction onClick)
+            {
+                MakeButton(window, label, font, 0f, 0f, right - left, h, GreyBtn, onClick);
+                RectTransform r = (RectTransform)window.GetChild(window.childCount - 1);
+                r.anchorMin = new Vector2(1f, 0f);
+                r.anchorMax = new Vector2(1f, 0f);
+                r.pivot = new Vector2(1f, 0f);
+                r.anchoredPosition = new Vector2(right - window.rect.xMax, bottom - window.rect.yMin);
+                r.SetAsLastSibling();
+            }
+
+            static bool Shown(RectTransform t, RectTransform window)
+            {
+                for (Transform p = t; p != null && p != window; p = p.parent)
+                    if (!p.gameObject.activeSelf || p.name == PopupName || p.name == RestorePopupName) return false;
+                return true;
+            }
+
+            // the lowest row of ordinary buttons (list buttons inside scroll areas and our own are skipped)
+            List<RectTransform> BottomRow(RectTransform win, out float L, out float R, out float top, out float bottom)
+            {
+                var found = new List<RectTransform>();
+                var lows = new List<float>();
+                var highs = new List<float>();
+                var lefts = new List<float>();
+                var rights = new List<float>();
+                float lowest = float.MaxValue;
+                foreach (Button b in win.GetComponentsInChildren<Button>(true))
+                {
+                    RectTransform rt = b.transform as RectTransform;
+                    if (rt == null || rt.name == CloseXName || rt.name == UpdateName || rt.name.StartsWith("Btn_")) continue;
+                    if (!Shown(rt, win) || b.GetComponentInParent<ScrollRect>() != null) continue;
+                    Vector3[] c = new Vector3[4];
+                    rt.GetWorldCorners(c);
+                    Vector3 a = win.InverseTransformPoint(c[0]), z = win.InverseTransformPoint(c[2]);
+                    if (z.y - a.y < 14f || z.x - a.x < 20f) continue;
+                    if (a.y > win.rect.yMin + win.rect.height * 0.3f) continue;
+                    found.Add(rt); lows.Add(a.y); highs.Add(z.y); lefts.Add(a.x); rights.Add(z.x);
+                    lowest = Mathf.Min(lowest, a.y);
+                }
+                var row = new List<RectTransform>();
+                L = float.MaxValue; R = float.MinValue; top = float.MinValue; bottom = lowest;
+                for (int i = 0; i < found.Count; i++)
+                {
+                    if (lows[i] > lowest + 3f) continue;
+                    row.Add(found[i]);
+                    L = Mathf.Min(L, lefts[i]); R = Mathf.Max(R, rights[i]); top = Mathf.Max(top, highs[i]);
+                }
+                if (row.Count == 0) { L = R = top = bottom = 0f; }
+                return row;
+            }
+
+            // ---- clicks
+
+            void OnBackup()
+            {
+                try
+                {
+                    if (job != null) return;
+                    Call(saveNow);
+                    Job j = new Job(); j.kind = 1; job = j;
+                    string r = root; string[] p = paths;
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate (object o)
+                    {
+                        try { j.name = PluginBackup.Backup(r, p, ""); }
+                        catch (Exception e) { j.error = e.Message; }
+                        j.done = true;
+                    });
+                }
+                catch (Exception e) { job = null; Say("backup: " + e.Message); ShowNote("Backup failed."); }
+            }
+
+            void OnRestore()
+            {
+                try
+                {
+                    if (popup != null) { ClosePopup(); return; }
+                    if (job != null) return;
+                    OpenList();
+                }
+                catch (Exception e) { Say("restore list: " + e.Message); }
+            }
+
+            void Call(Action a) { if (a == null) return; try { a(); } catch (Exception e) { Say("save before backup: " + e.Message); } }
+
+            void DoRestore(string name)
+            {
+                try
+                {
+                    if (job != null) return;
+                    Call(saveNow);
+                    Job j = new Job(); j.kind = 2; j.name = name; job = j;
+                    string r = root; string[] p = paths;
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate (object o)
+                    {
+                        try
+                        {
+                            PluginBackup.Backup(r, p, " before restore");
+                            PluginBackup.Stage(r, name, p);
+                        }
+                        catch (Exception e) { j.error = e.Message; }
+                        j.done = true;
+                    });
+                    OpenMessage("Working...", false);
+                }
+                catch (Exception e) { job = null; Say("restore: " + e.Message); OpenMessage("Could not restore: " + e.Message, true); }
+            }
+
+            void Update()
+            {
+                try
+                {
+                    if (job != null && job.done) Finish();
+                    if (noteUntil > 0f && Time.unscaledTime > noteUntil)
+                    {
+                        noteUntil = 0f;
+                        if (noteRt != null) noteRt.gameObject.SetActive(false);
+                    }
+                }
+                catch (Exception e)
+                {
+                    job = null;
+                    if (!warned) { warned = true; Say("backup update: " + e.Message); }
+                }
+            }
+
+            void Finish()
+            {
+                Job j = job; job = null;
+                if (j.kind == 1)
+                {
+                    if (j.error != null) { Say("backup failed: " + j.error); ShowNote("Backup failed. See the log."); }
+                    else if (j.name == null) ShowNote("Nothing to back up yet.");
+                    else
+                    {
+                        Say("saved backup " + j.name);
+                        ShowNote("Saved a backup (" + DateTime.Now.ToString("h:mm tt", CultureInfo.InvariantCulture) + ")");
+                    }
+                }
+                else
+                {
+                    if (j.error != null) { Say("restore failed: " + j.error); OpenMessage("Could not restore: " + j.error, true); }
+                    else
+                    {
+                        Say("restore staged: " + j.name);
+                        OpenMessage("This setup loads the next time VNyan starts. Restart VNyan to use it.", false);
+                    }
+                }
+            }
+
+            // ---- the short note above the buttons
+
+            void ShowNote(string text)
+            {
+                if (window == null) return;
+                if (noteRt == null)
+                {
+                    Transform old = window.Find(BackupNoteName);
+                    if (old != null) UnityEngine.Object.Destroy(old.gameObject);
+                    GameObject go = new GameObject(BackupNoteName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                    noteRt = go.GetComponent<RectTransform>();
+                    noteRt.SetParent(window, false);
+                    go.GetComponent<Image>().color = new Color(0.08f, 0.10f, 0.11f, 0.96f);
+                    go.GetComponent<Image>().raycastTarget = false;
+                    noteText = MakeText(noteRt, "", font, 11, FontStyle.Normal);
+                    noteText.color = new Color(0.88f, 0.96f, 0.90f, 1f);
+                }
+                noteText.text = text;
+                float w = Mathf.Min(window.rect.width - 16f, text.Length * 6.4f + 18f);
+                noteRt.anchorMin = new Vector2(1f, 0f);
+                noteRt.anchorMax = new Vector2(1f, 0f);
+                noteRt.pivot = new Vector2(1f, 0f);
+                noteRt.sizeDelta = new Vector2(w, 20f);
+                noteRt.anchoredPosition = new Vector2(-10f, rowTop + 5f - window.rect.yMin);
+                noteRt.gameObject.SetActive(true);
+                noteRt.SetAsLastSibling();
+                noteUntil = Time.unscaledTime + 7f;
+            }
+
+            // ---- the popup
+
+            void ClosePopup()
+            {
+                if (popup != null) UnityEngine.Object.Destroy(popup);
+                popup = null;
+            }
+
+            RectTransform NewPopup(float h, string title)
+            {
+                ClosePopup();
+                Transform old = window.Find(RestorePopupName);
+                if (old != null) UnityEngine.Object.Destroy(old.gameObject);
+                float W = Mathf.Min(300f, window.rect.width - 2f * XInset);
+                GameObject go = new GameObject(RestorePopupName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                RectTransform rt = go.GetComponent<RectTransform>();
+                rt.SetParent(window, false);
+                rt.anchorMin = new Vector2(1f, 1f);
+                rt.anchorMax = new Vector2(1f, 1f);
+                rt.pivot = new Vector2(1f, 1f);
+                rt.sizeDelta = new Vector2(W, h);
+                rt.anchoredPosition = new Vector2(-XInset, -(XTop + XHeight + 6f));
+                go.GetComponent<Image>().color = PopBg;
+                MakeLabel(rt, title, font, 12, FontStyle.Bold, 12f, -12f, W - 50f, 18f, Color.white);
+
+                // the same light X as the update popup
+                GameObject xo = new GameObject("X", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                RectTransform xr = xo.GetComponent<RectTransform>();
+                xr.SetParent(rt, false);
+                xr.anchorMin = new Vector2(1f, 1f);
+                xr.anchorMax = new Vector2(1f, 1f);
+                xr.pivot = new Vector2(1f, 1f);
+                xr.sizeDelta = new Vector2(22f, 18f);
+                xr.anchoredPosition = new Vector2(-8f, -8f);
+                Image xi = xo.GetComponent<Image>();
+                xi.color = Color.white;
+                Sprite skin = UiSprite();
+                if (skin != null) { xi.sprite = skin; xi.type = Image.Type.Sliced; }
+                Button xb = xo.AddComponent<Button>();
+                xb.targetGraphic = xi;
+                xb.colors = ColorBlock.defaultColorBlock;
+                Text xt = MakeText(xo.transform, "X", font, 11, FontStyle.Normal);
+                xt.color = XInk;
+                xb.onClick.AddListener(delegate { try { ClosePopup(); } catch (Exception e) { Say("restore popup: " + e.Message); } });
+                popup = go;
+                rt.SetAsLastSibling();
+                return rt;
+            }
+
+            void OpenMessage(string text, bool isError)
+            {
+                float W = Mathf.Min(300f, window.rect.width - 2f * XInset);
+                RectTransform rt = NewPopup(12f + 18f + 6f + 62f + 6f + 26f + 12f, "Restore a setup");
+                MakeLabel(rt, text, font, 11, FontStyle.Normal, 12f, -36f, W - 24f, 62f,
+                          isError ? new Color(1f, 0.80f, 0.74f, 1f) : new Color(0.88f, 0.96f, 0.90f, 1f));
+                MakeButton(rt, "OK", font, 12f, -(36f + 62f + 6f), W - 24f, 26f, GreyBtn, delegate
+                {
+                    try { ClosePopup(); } catch (Exception e) { Say("restore popup: " + e.Message); }
+                });
+            }
+
+            void OpenList()
+            {
+                List<BackupInfo> list = PluginBackup.List(root, PluginBackup.ListCount);
+                float W = Mathf.Min(300f, window.rect.width - 2f * XInset);
+                float iw = W - 24f;
+                int maxRows = Mathf.Max(1, (int)((window.rect.height - 170f) / 26f));
+                int n = Mathf.Min(list.Count, maxRows);
+                float body = n == 0 ? 40f : n * 26f;
+                RectTransform rt = NewPopup(12f + 18f + 6f + 44f + 4f + body + 12f, "Restore a setup");
+                MakeLabel(rt, "Pick a backup to go back to. It loads the next time VNyan starts. Your current setup is saved first.",
+                          font, 11, FontStyle.Normal, 12f, -36f, iw, 44f, new Color(0.88f, 0.96f, 0.90f, 1f));
+                float y = -(36f + 44f + 4f);
+                if (n == 0)
+                {
+                    MakeLabel(rt, "No backups yet. Press Back up first.", font, 11, FontStyle.Normal, 12f, y, iw, 30f, Color.white);
+                    return;
+                }
+                for (int i = 0; i < n; i++)
+                {
+                    BackupInfo bi = list[i];
+                    string label = bi.Label;
+                    MakeLabel(rt, label, font, 11, FontStyle.Normal, 12f, y - 3f, iw - 70f, 18f, Color.white);
+                    string pick = bi.Name;
+                    MakeButton(rt, "Restore", font, 12f + iw - 64f, y, 64f, 22f, UpdBg, delegate { DoRestore(pick); });
+                    y -= 26f;
+                }
+            }
+        }
+
     }
 
 #region UpdateCore (plain .NET, no Unity types)
@@ -2280,6 +2675,196 @@ exit 0
                 File.WriteAllText(path, text);
             }
             catch (Exception) { }
+        }
+    }
+    #endregion
+    #region PluginBackup
+    /// <summary>A backup folder as the restore list shows it.</summary>
+    internal sealed class BackupInfo
+    {
+        public string Name;       // folder name, e.g. "2026-12-11 14-14-06"
+        public string Label;      // "Dec 11, 2:14 PM"
+        public DateTime Time;
+    }
+
+    /// <summary>
+    /// The file side of back up / restore. No UI and no Unity calls, so it can run on a worker thread.
+    /// Layout: PluginBackups\&lt;plugin&gt;\&lt;stamp&gt;\ (one folder per backup, the config files inside, the
+    /// newest 20 kept) and PluginBackups\&lt;plugin&gt;\pending\ (a chosen backup waiting for the next start).
+    /// </summary>
+    internal static class PluginBackup
+    {
+        public const int KeepCount = 20, ListCount = 10;
+        const string StampFormat = "yyyy-MM-dd HH-mm-ss";
+        const string PendingName = "pending";
+        const string PendingNote = "_backup_name.txt";
+        const string BeforeRestore = " before restore";
+
+        public static string RootFor(string baseDir, string plugin)
+        {
+            string safe = Regex.Replace(plugin ?? "plugin", "[^A-Za-z0-9_. -]", "_").Trim();
+            if (safe.Length == 0) safe = "plugin";
+            return Path.Combine(Path.Combine(baseDir, "PluginBackups"), safe);
+        }
+
+        // the name each config path is stored under: its file or folder name, numbered when two share one
+        public static string[] StoredNames(string[] paths)
+        {
+            string[] names = new string[paths == null ? 0 : paths.Length];
+            var used = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < names.Length; i++)
+            {
+                string p = paths[i];
+                if (string.IsNullOrEmpty(p)) continue;
+                string n = Path.GetFileName(p.TrimEnd('\\', '/'));
+                if (string.IsNullOrEmpty(n)) continue;
+                int c;
+                used.TryGetValue(n, out c);
+                used[n] = c + 1;
+                names[i] = c == 0 ? n : n + "_" + (c + 1);
+            }
+            return names;
+        }
+
+        static bool IsStamp(string name)
+        {
+            if (name.Length < 19) return false;
+            DateTime t;
+            return DateTime.TryParseExact(name.Substring(0, 19), StampFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out t)
+                   && (name.Length == 19 || name[19] == ' ');
+        }
+
+        /// <summary>Copies the config files into a new backup folder. Returns its name, or null when none of them exist.</summary>
+        public static string Backup(string root, string[] paths, string suffix)
+        {
+            string[] names = StoredNames(paths);
+            Directory.CreateDirectory(root);
+            string work = Path.Combine(root, "_writing");
+            DeleteDir(work);
+            Directory.CreateDirectory(work);
+            int copied = 0;
+            for (int i = 0; i < names.Length; i++)
+                if (names[i] != null) copied += CopyAny(paths[i], Path.Combine(work, names[i]));
+            if (copied == 0) { DeleteDir(work); return null; }
+            string stamp = DateTime.Now.ToString(StampFormat, CultureInfo.InvariantCulture) + (suffix ?? "");
+            string name = stamp;
+            int k = 2;
+            while (Directory.Exists(Path.Combine(root, name))) name = stamp + " (" + (k++) + ")";
+            Directory.Move(work, Path.Combine(root, name));
+            Prune(root);
+            return name;
+        }
+
+        public static void Prune(string root)
+        {
+            var all = Folders(root);
+            for (int i = KeepCount; i < all.Count; i++) DeleteDir(Path.Combine(root, all[i]));
+        }
+
+        // stamp folders, newest first
+        static List<string> Folders(string root)
+        {
+            var names = new List<string>();
+            if (!Directory.Exists(root)) return names;
+            foreach (string d in Directory.GetDirectories(root))
+            {
+                string n = Path.GetFileName(d);
+                if (IsStamp(n)) names.Add(n);
+            }
+            names.Sort(StringComparer.Ordinal);
+            names.Reverse();
+            return names;
+        }
+
+        public static List<BackupInfo> List(string root, int max)
+        {
+            var res = new List<BackupInfo>();
+            foreach (string n in Folders(root))
+            {
+                if (res.Count >= max) break;
+                BackupInfo b = new BackupInfo();
+                b.Name = n;
+                DateTime.TryParseExact(n.Substring(0, 19), StampFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out b.Time);
+                b.Label = b.Time.ToString("MMM d, h:mm tt", CultureInfo.InvariantCulture);
+                if (n.IndexOf(BeforeRestore, StringComparison.Ordinal) >= 0) b.Label += "  (saved before a restore)";
+                res.Add(b);
+            }
+            return res;
+        }
+
+        /// <summary>Copies backup <paramref name="name"/> to the pending folder, replacing any earlier pick.</summary>
+        public static void Stage(string root, string name, string[] paths)
+        {
+            string src = Path.Combine(root, name);
+            if (!IsStamp(name) || !Directory.Exists(src)) throw new IOException("that backup is gone");
+            string pending = Path.Combine(root, PendingName);
+            DeleteDir(pending);
+            string tmp = Path.Combine(root, "_staging");
+            DeleteDir(tmp);
+            CopyAny(src, tmp);
+            File.WriteAllText(Path.Combine(tmp, PendingNote), name);
+            Directory.Move(tmp, pending);
+        }
+
+        /// <summary>Puts the pending files over the config paths. Returns the backup's name, or null when nothing was pending.</summary>
+        public static string ApplyPending(string root, string[] paths, Action<string> log)
+        {
+            string pending = Path.Combine(root, PendingName);
+            if (!Directory.Exists(pending)) return null;
+            string name = "(unknown)";
+            try { string f = Path.Combine(pending, PendingNote); if (File.Exists(f)) name = File.ReadAllText(f).Trim(); } catch { }
+            string[] names = StoredNames(paths);
+            try
+            {
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (names[i] == null) continue;
+                    string from = Path.Combine(pending, names[i]);
+                    if (!File.Exists(from) && !Directory.Exists(from)) continue;
+                    try
+                    {
+                        string dir = Path.GetDirectoryName(paths[i]);
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                        CopyAny(from, paths[i]);
+                    }
+                    catch (Exception e) { if (log != null) log("could not restore " + names[i] + ": " + e.Message); }
+                }
+            }
+            finally { DeleteDir(pending); }
+            return name;
+        }
+
+        // ---- copying
+
+        // a file or a whole folder; returns how many files were copied
+        static int CopyAny(string src, string dst)
+        {
+            if (File.Exists(src)) { CopyFile(src, dst); return 1; }
+            if (!Directory.Exists(src)) return 0;
+            int n = 0;
+            Directory.CreateDirectory(dst);
+            foreach (string f in Directory.GetFiles(src)) { CopyFile(f, Path.Combine(dst, Path.GetFileName(f))); n++; }
+            foreach (string d in Directory.GetDirectories(src)) n += CopyAny(d, Path.Combine(dst, Path.GetFileName(d)));
+            return n;
+        }
+
+        // File.Copy (no big strings in memory); when the plugin still has the file open for writing, read it shared
+        static void CopyFile(string src, string dst)
+        {
+            try { File.Copy(src, dst, true); return; }
+            catch (IOException) { }
+            using (FileStream a = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (FileStream b = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                byte[] buf = new byte[1 << 16];
+                int r;
+                while ((r = a.Read(buf, 0, buf.Length)) > 0) b.Write(buf, 0, r);
+            }
+        }
+
+        static void DeleteDir(string d)
+        {
+            try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch { }
         }
     }
     #endregion
