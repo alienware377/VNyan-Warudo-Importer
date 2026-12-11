@@ -301,6 +301,10 @@ namespace WarudoImporter
                 {
                     try { OpenPopup(failNote, true); } catch (Exception e) { Say("update popup: " + e.Message); }
                 }
+                else if (nudge != null)
+                {
+                    try { ShowNudge(nudge); } catch (Exception e) { Say("update popup: " + e.Message); }
+                }
             }
 
             // ---- the check (cached 6 h)
@@ -346,6 +350,7 @@ namespace WarudoImporter
                     try { if (cache != null) File.WriteAllLines(cache, new[] { DateTime.UtcNow.Ticks.ToString(), newest ?? "" }); } catch { }
                 }
 
+                RecordInstalled();
                 if (string.IsNullOrEmpty(newest)) yield break;   // no releases published
                 if (!IsNewer(newest, current))
                 {
@@ -356,6 +361,99 @@ namespace WarudoImporter
                 releaseUrl = "https://github.com/" + repo + "/releases/tag/" + Uri.EscapeDataString(tag);
                 Say("update available: " + tag + " (installed " + current + ") " + releaseUrl);
                 ShowAvailable();
+            }
+
+            // ---- the other plugins: is one of them behind too?
+
+            string nudge;
+
+            // which version of this plugin is installed, so the other plugins can tell whether it is behind
+            void RecordInstalled()
+            {
+                if (!setupOk) return;
+                try
+                {
+                    string d = Path.Combine(dir, "installed");
+                    Directory.CreateDirectory(d);
+                    File.WriteAllText(Path.Combine(d, key + ".txt"), current ?? "");
+                }
+                catch { }
+            }
+
+            // "Updates are also waiting for A, B. ..." or null when every other plugin is current
+            string OthersNote()
+            {
+                if (!setupOk) return null;
+                List<string> names = OthersWithUpdates(dir, key);
+                if (names.Count == 0) return null;
+                bool one = names.Count == 1;
+                return (one ? "An update is also waiting for " : "Updates are also waiting for ") + string.Join(", ", names.ToArray()) +
+                       (one ? ". Open its window to install it." : ". Open their windows to install them.");
+            }
+
+            // plugins that recorded their installed version and whose newest known release is newer
+            static List<string> OthersWithUpdates(string dir, string self)
+            {
+                var l = new List<string>();
+                try
+                {
+                    string d = Path.Combine(dir, "installed");
+                    if (!Directory.Exists(d)) return l;
+                    foreach (string f in Directory.GetFiles(d, "*.txt"))
+                    {
+                        string k = Path.GetFileNameWithoutExtension(f);
+                        if (string.Equals(k, self, StringComparison.OrdinalIgnoreCase)) continue;
+                        string cur = File.ReadAllText(f).Trim();
+                        string cache = Path.Combine(dir, k + ".txt");
+                        if (cur.Length == 0 || !File.Exists(cache)) continue;
+                        string[] lines = File.ReadAllLines(cache);
+                        if (lines.Length >= 2 && lines[1].Trim().Length > 0 && IsNewer(lines[1].Trim(), cur)) l.Add(PrettyName(k));
+                    }
+                }
+                catch { }
+                l.Sort(StringComparer.OrdinalIgnoreCase);
+                return l;
+            }
+
+            // "alienware377_VNyan-Touch-Camera" -> "Touch Camera"
+            static string PrettyName(string key)
+            {
+                int u = key.IndexOf('_');
+                string n = u >= 0 ? key.Substring(u + 1) : key;
+                if (n.StartsWith("VNyan-", StringComparison.OrdinalIgnoreCase)) n = n.Substring(6);
+                return n.Replace('-', ' ');
+            }
+
+            // after an update went in: a short note that other plugins are behind too
+            void ShowNudge(string text)
+            {
+                ClosePopup();
+                if (window == null) return;
+                Transform old = window.Find(PopupName);
+                if (old != null) UnityEngine.Object.Destroy(old.gameObject);
+                float W = Mathf.Min(272f, window.rect.width - 2f * XInset);
+                float pad = 12f, iw = W - 2f * pad;
+                float H = pad + 18f + 4f + 52f + 6f + 26f + pad;
+                GameObject go = new GameObject(PopupName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                RectTransform rt = go.GetComponent<RectTransform>();
+                rt.SetParent(window, false);
+                rt.anchorMin = new Vector2(1f, 1f);
+                rt.anchorMax = new Vector2(1f, 1f);
+                rt.pivot = new Vector2(1f, 1f);
+                rt.sizeDelta = new Vector2(W, H);
+                rt.anchoredPosition = new Vector2(-XInset, -(XTop + XHeight + 6f));
+                go.GetComponent<Image>().color = PopBg;
+                float y = -pad;
+                MakeLabel(rt, "Other plugins", font, 12, FontStyle.Bold, pad, y, iw, 18f, Color.white);
+                y -= 22f;
+                MakeLabel(rt, text, font, 11, FontStyle.Normal, pad, y, iw, 52f, new Color(0.88f, 0.96f, 0.90f, 1f));
+                y -= 58f;
+                MakeButton(rt, "OK", font, pad, y, iw, 26f, GreyBtn, delegate
+                {
+                    try { ClosePopup(); } catch (Exception e) { Say("update popup: " + e.Message); }
+                });
+                popup = go;
+                rt.SetAsLastSibling();
             }
 
             // ---- what the last run of the helper said
@@ -380,6 +478,7 @@ namespace WarudoImporter
                     {
                         Say("updated to " + rtag + ".");
                         ShowDone("Updated to " + rtag);
+                        nudge = OthersNote();
                     }
                     else Say("the helper installed " + rtag + " but this plugin still reports " + current + ".");
                 }
@@ -473,7 +572,7 @@ namespace WarudoImporter
                 badgeText.color = Color.white;
                 b.onClick.AddListener(delegate
                 {
-                    try { if (badgeMode == 1 && !busy) { if (popup != null) ClosePopup(); else OpenPopup(null, false); } }
+                    try { if (badgeMode == 1 && !busy) { if (popup != null) ClosePopup(); else OpenPopup(OthersNote(), false); } }
                     catch (Exception e) { Say("update button: " + e.Message); }
                 });
                 badge = rt;
