@@ -44,4 +44,5 @@
 "Scripts\NativeFileDialog.cs"
 "Scripts\VsfAvatarExport.cs"
 "Scripts\RecentFiles.cs"
+"Scripts\WarudoTips.cs"
 "Scripts\WarudoImporterPlugin.cs"

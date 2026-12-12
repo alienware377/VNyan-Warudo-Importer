@@ -79,7 +79,9 @@ that has been moved or deleted is greyed out and says "file moved or deleted". B
 opens in the folder you used last time. The list is stored with the plugin's other settings,
 so older settings files still work.
 
-**Back up** and **Restore** (bottom right corner) save and bring back the plugin's settings, including the recent files list.
+**Back up** and **Restore** (in the last section, Back up and restore) save and bring back the plugin's settings, including the recent files list.
+
+The window is split into fold-out sections (Start here, Options, Sway chains, Humanoid bones, Log, Back up and restore). Click a heading to open or close it; the window remembers which ones you left open. The window never grows taller than the screen: when it would, a slim scroll bar appears on the right and the mouse wheel scrolls it. Every button, switch, slider and heading has a small **?** that explains it in plain words.
 
 The **Sway chains** section (Hair / Skirt / Tail / Ears / Breast / Misc) controls which bone
 chains get detected for the physics export described below.

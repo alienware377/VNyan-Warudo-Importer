@@ -23,7 +23,7 @@ namespace WarudoImporter
     /// Cloth 2 and VRM spring bones run natively, VRChat PhysBones are converted to
     /// DynamicBone). A physbones.json export for the PhysBones plugin is also available.
     /// </summary>
-    public class WarudoImporterPlugin : MonoBehaviour, VNyanInterface.IButtonClickedHandler
+    public partial class WarudoImporterPlugin : MonoBehaviour, VNyanInterface.IButtonClickedHandler
     {
         const string BUTTON_NAME = "Warudo Importer";
         const string SETTINGS_ID = "WarudoImporter";
@@ -67,21 +67,32 @@ namespace WarudoImporter
         readonly StringBuilder log = new StringBuilder();
         readonly Dictionary<string, Slider> sliders = new Dictionary<string, Slider>();
         readonly Dictionary<string, InputField> valueFields = new Dictionary<string, InputField>();
-        GameObject tipBubble;
-        RectTransform tipBubbleRt;   // cached so the hover check does not GetComponent per frame
-        string tipOwner;
-        float tipLeaveAt = -1f;
 
-        // Recent files overlay.
+        // Fold-out sections, scroll cap and "?" chips (SetupChrome).
+        const string SECTIONS_FILE = "warudoimporter.sections.txt";
+        const string CHROME_LOG = "[WarudoImporter] ";
+        PluginChrome.TitleTree sections;
+        PluginChrome.HelpChips mainHelp;
+        readonly List<PluginChrome.HelpChips> sideHelp = new List<PluginChrome.HelpChips>();
+        Text backupHint;
+        string backupHintDefault = "";
+        float backupHintResetAt;
+        bool chromeWarned;
+
+        // Recent files pop-up (over the window, never taller than the screen, its list scrolls).
         GameObject recentPanel;
+        RectTransform recentRt;
         RectTransform recentList;
         Button recentClearBtn;
+        const float RECENT_W = 536f;
+        const float RECENT_ROW = 40f;
 
         // Picker overlay (bone assignment).
         GameObject pickerWindow;
         RectTransform pickerContent;
         Text pickerTitle;
         HumanBodyBones pickerBone;
+        const float PICKER_H = 430f;
 
         static readonly string[] CATEGORY_TOGGLES = { "Hair", "Skirt", "Tail", "Ears", "Breast", "Misc" };
 
@@ -137,16 +148,11 @@ namespace WarudoImporter
             // next avatar reload fails. It gets reset whenever VNyan reloads its app settings.
             VNyanBridge.HoldCacheOpen();
 
-            // Tooltip bubbles stay while hovered and close 5s after the cursor leaves.
-            if (tipBubble != null && tipBubble.activeSelf)
+            // The short message next to Back up / Restore goes back to its normal text after a while.
+            if (backupHint != null && backupHintResetAt > 0f && Time.unscaledTime >= backupHintResetAt)
             {
-                if (tipBubbleRt == null || tipBubbleRt.gameObject != tipBubble)
-                    tipBubbleRt = tipBubble.GetComponent<RectTransform>();
-                RectTransform rt = tipBubbleRt;
-                bool over = rt != null && RectTransformUtility.RectangleContainsScreenPoint(rt, Input.mousePosition, null);
-                if (over) tipLeaveAt = -1f;
-                else if (tipLeaveAt < 0f) tipLeaveAt = Time.unscaledTime + 5f;
-                else if (Time.unscaledTime >= tipLeaveAt) HideTip();
+                backupHintResetAt = 0f;
+                backupHint.text = backupHintDefault;
             }
         }
 
@@ -211,6 +217,7 @@ namespace WarudoImporter
         void Analyze()
         {
             log.Length = 0;
+            ShowLog();
             ReleasePrevious();
 
             if (string.IsNullOrEmpty(selectedPath) || !File.Exists(selectedPath))
@@ -310,6 +317,7 @@ namespace WarudoImporter
 
         void OnImport()
         {
+            ShowLog();
             if (template == null) { Log("Analyze a .warudo file first."); Flush(); return; }
             if (prep == null || !prep.Ok)
             {
@@ -398,10 +406,6 @@ namespace WarudoImporter
                 b.onClick.AddListener(OnExportVsfAvatar);
             }
 
-            // A "?" tip tags along with the clone; it would open the physbones help.
-            Transform stray = clone.transform.Find("Tip_ExportPhys");
-            if (stray != null) Destroy(stray.gameObject);
-
             LayoutButtonRow(new string[] { "Button_Analyze", "Button_Import", "Button_ExportPhys", "Button_ExportVsf" });
         }
 
@@ -454,6 +458,7 @@ namespace WarudoImporter
         /// </summary>
         void OnExportVsfAvatar()
         {
+            ShowLog();
             if (exportJob != null && !exportJob.Done)
             { Log("An export is already running. Give it a moment."); Flush(); return; }
 
@@ -560,6 +565,7 @@ namespace WarudoImporter
 
         void OnExportPhysBones()
         {
+            ShowLog();
             if (template == null) { Log("Analyze a .warudo file first."); Flush(); return; }
 
             Animator anim = template.GetComponent<Animator>();
@@ -612,9 +618,18 @@ namespace WarudoImporter
             catch (Exception e) { Debug.LogWarning(LOG + "instantiateUIPrefab failed: " + e.Message); return; }
             if (window == null) return;
 
+            BuildWindow();
+            window.SetActive(false);
+        }
+
+        // Everything that happens once the window exists. Apart from SetupWindow so that an offline
+        // picture test can hand in a window made from the prefab.
+        void BuildWindow()
+        {
             RectTransform wrt = window.GetComponent<RectTransform>();
             if (wrt != null) wrt.anchoredPosition = Vector2.zero;
 
+            DropPrefabChips();
             fileLabel = Find<Text>("Label_File");
             modInfoLabel = Find<Text>("Label_ModInfo");
             statusLabel = Find<Text>("Label_Status");
@@ -636,9 +651,10 @@ namespace WarudoImporter
             WireButton("Button_ChainsNone", delegate { SetAllChains(false); });
             AddVsfAvatarButton();
             AddCloseButtons();
-            AddRecentFiles();
-            MakeRoomForBackupButtons();
-            PluginChrome.AddBackupButtons(window, "WarudoImporter", BackupPaths(), SaveSettings);
+            AddRecentButton();
+            PrepareBottomRow();
+            PluginChrome.AddBackupButtons(window, "WarudoImporter", BackupPaths(), SaveSettings, SayBackup);
+            WidenBackupButtons(wrt);
 
             BindToggle("Toggle_StripAnimators", prepOptions.stripNestedAnimators,
                        delegate (bool v) { prepOptions.stripNestedAnimators = v; SaveSettings(); });
@@ -659,9 +675,41 @@ namespace WarudoImporter
             BindSlider("PhysScale", genOptions.scale, 0.25f, 4f,
                        delegate (float v) { genOptions.scale = v; SaveSettings(); });
 
-            BuildTooltips();
+            // Last: the height cap with its scroll bar, the fold-out sections and the "?" chips.
+            try { TightenToggles(); SetupChrome(); }
+            catch (Exception e)
+            {
+                if (!chromeWarned) { chromeWarned = true; Debug.LogWarning(LOG + "window sections failed: " + e); }
+            }
+        }
 
-            window.SetActive(false);
+        // The window's own "?" chips (Help_*) are baked into the prefab. The shared chips replace them,
+        // and a cloned button must not carry a dead one.
+        void DropPrefabChips()
+        {
+            List<GameObject> old = new List<GameObject>();
+            Transform[] all = window.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < all.Length; i++)
+                if (all[i] != null && all[i].name.StartsWith("Help_")) old.Add(all[i].gameObject);
+            for (int i = 0; i < old.Count; i++) KillGo(old[i]);
+        }
+
+        // Each tick box is cut to its words, so its "?" chip sits right behind them and not at the far end of a wide row.
+        void TightenToggles()
+        {
+            Toggle[] all = window.GetComponentsInChildren<Toggle>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                Toggle t = all[i];
+                if (t == null || t.GetComponentInParent<ScrollRect>(true) != null) continue;
+                Text label = null;
+                Text[] texts = t.GetComponentsInChildren<Text>(true);
+                for (int k = 0; k < texts.Length && label == null; k++) if (texts[k].name == "Label") label = texts[k];
+                if (label == null) continue;
+                RectTransform rt = (RectTransform)t.transform;
+                float want = 23f + label.preferredWidth + 22f;
+                if (want < rt.sizeDelta.x) rt.sizeDelta = new Vector2(want, rt.sizeDelta.y);
+            }
         }
 
         /// <summary>The plugin's settings file. The extracted model cache next to it is not backed up.</summary>
@@ -670,15 +718,141 @@ namespace WarudoImporter
             return new string[] { Path.Combine(Application.persistentDataPath, SETTINGS_ID) };
         }
 
-        /// <summary>
-        /// The window has no bottom button row, so Back up / Restore go in the bottom right corner.
-        /// Pull the status log's lower edge up a little so they do not sit on top of its last lines.
-        /// </summary>
-        void MakeRoomForBackupButtons()
+        // ----- height cap, sections, chips -----
+
+        const float HEADER_H = 36f;       // title bar: never scrolls
+        const float LOG_H = 150f;         // the status log, in its own section
+        const float BOTTOM_ROW_H = 20f;   // the row with the hint text and Back up / Restore
+
+        void SetupChrome()
         {
+            RectTransform wrt = window.GetComponent<RectTransform>();
+            if (wrt == null) return;
+            PrepareBonePicker();
+
+            PluginChrome.CapOptions o = new PluginChrome.CapOptions();
+            o.HeaderHeight = HEADER_H;
+            o.Pinned = new string[] { "Title" };
+            o.Keep = new string[] { "Panel_Picker" };
+            PluginChrome.CapWindow(wrt, o);
+
+            sections = new PluginChrome.TitleTree(wrt, CHROME_LOG, SECTIONS_FILE, uiFont);
+            sections.Add("start", "Start here", "Button_Browse", true)
+                .Add("options", "Options", "Toggle_StripAnimators", false)
+                .Add("chains", "Sway chains", "Toggle_Hair", false)
+                .Add("bones", "Humanoid bones", "BoneScrollView", false)
+                .Add("log", "Log", "StatusScrollView", false)
+                .Add("backup", "Back up and restore", "Label_BackupHint", false)
+                .Hide("Hdr_Options", "Hdr_Chains", "Hdr_Bones");
+            sections.Build();
+
+            Dictionary<string, string> tips = BuildTips();
+            mainHelp = PluginChrome.HelpChips.Attach(wrt, CHROME_LOG, uiFont, tips);
+            mainHelp.AddAll();
+            mainHelp.Report();
+
+            // The pop-up lists come last so the main window's count does not include them.
+            sideHelp.Clear();
+            BuildRecentPanel();
+            if (recentRt != null)
+            {
+                PluginChrome.HelpChips rh = PluginChrome.HelpChips.Attach(recentRt, CHROME_LOG, uiFont, tips);
+                rh.AddAll();
+                Transform rtitle = PluginChrome.FindDeep(recentRt, "Recent_Title");
+                if (rtitle != null) HeadingChip(rh, (RectTransform)rtitle, "Recent_Title");
+                sideHelp.Add(rh);
+            }
+            RectTransform prt = pickerWindow != null ? pickerWindow.GetComponent<RectTransform>() : null;
+            if (prt != null)
+            {
+                PluginChrome.HelpChips ph = PluginChrome.HelpChips.Attach(prt, CHROME_LOG, uiFont, tips);
+                ph.AddAll();
+                if (pickerTitle != null) ph.Add(pickerTitle.rectTransform, "Label_PickerTitle");
+                sideHelp.Add(ph);
+            }
+            List<PluginChrome.HelpChips> all = new List<PluginChrome.HelpChips>(sideHelp);
+            all.Add(mainHelp);
+            PluginChrome.LogUnusedTips(CHROME_LOG, tips, all, new string[0]);
+        }
+
+        // A "?" behind the words of a heading: the heading box is cut to its text so the chip sits right after it.
+        static void HeadingChip(PluginChrome.HelpChips help, RectTransform rt, string key)
+        {
+            Text tx = rt.GetComponent<Text>();
+            if (tx != null)
+            {
+                float w = tx.preferredWidth + 22f;
+                if (w < rt.sizeDelta.x) rt.sizeDelta = new Vector2(w, rt.sizeDelta.y);
+            }
+            RectTransform chip = help.Add(rt, key);
+            if (chip != null) chip.anchoredPosition = new Vector2(-2f, -(rt.sizeDelta.y - 13f) * 0.5f);
+        }
+
+        /// <summary>Opens the "Log" section (it is closed until something is written).</summary>
+        void ShowLog()
+        {
+            try { if (sections != null) sections.SetOpen("log", true); }
+            catch (Exception e) { Debug.LogWarning(LOG + "log section: " + e.Message); }
+        }
+
+        // The last row of the window: a short line of text on the left, Back up and Restore on the right.
+        // The log gets a useful height. The window grows by what is added; its top stays where it was.
+        void PrepareBottomRow()
+        {
+            RectTransform wrt = window.GetComponent<RectTransform>();
             RectTransform status = FindRect("StatusScrollView");
-            if (status == null || status.sizeDelta.y < 80f) return;
-            status.sizeDelta = new Vector2(status.sizeDelta.x, status.sizeDelta.y - 28f);
+            if (wrt == null || status == null) return;
+            float oldH = wrt.rect.height;
+            float top = -status.anchoredPosition.y;
+            status.sizeDelta = new Vector2(status.sizeDelta.x, LOG_H);
+            float rowTop = top + LOG_H + 10f;
+            float newH = rowTop + BOTTOM_ROW_H + 6f;
+            wrt.sizeDelta = new Vector2(wrt.sizeDelta.x, newH);
+            wrt.anchoredPosition = new Vector2(wrt.anchoredPosition.x, wrt.anchoredPosition.y - (newH - oldH) * 0.5f);
+
+            backupHintDefault = "A copy of this plugin's settings.";
+            backupHint = MakeLabel(wrt, "Label_BackupHint", backupHintDefault, 12f, rowTop, wrt.rect.width - 12f - 172f - 8f, BOTTOM_ROW_H);
+            backupHint.fontSize = 11;
+            backupHint.color = new Color(0.62f, 0.65f, 0.72f);
+            backupHint.horizontalOverflow = HorizontalWrapMode.Wrap;
+            backupHint.verticalOverflow = VerticalWrapMode.Truncate;
+            backupHint.resizeTextForBestFit = true;
+            backupHint.resizeTextMinSize = 8;
+            backupHint.resizeTextMaxSize = 11;
+        }
+
+        // The shared Back up and Restore buttons are 58 px wide, too narrow once the "?" chip sits on them.
+        // They get 76 px each (they are bottom right anchored children of the window at this point).
+        void WidenBackupButtons(RectTransform wrt)
+        {
+            try
+            {
+                RectTransform bk = PluginChrome.FindDeep(wrt, "Btn_Backup") as RectTransform;
+                RectTransform rs = PluginChrome.FindDeep(wrt, "Btn_Restore") as RectTransform;
+                if (bk == null || rs == null || bk.parent != rs.parent) return;
+                const float bw = 76f, gap = 4f;
+                float rsRight = rs.anchoredPosition.x + (1f - rs.pivot.x) * rs.sizeDelta.x;
+                float rsLeft = rsRight - bw;
+                float bkRight = rsLeft - gap;
+                SetSpan(rs, rsLeft, rsRight);
+                SetSpan(bk, bkRight - bw, bkRight);
+            }
+            catch (Exception e) { Debug.LogWarning(LOG + "back up buttons: " + e.Message); }
+        }
+
+        static void SetSpan(RectTransform r, float left, float right)
+        {
+            r.sizeDelta = new Vector2(right - left, r.sizeDelta.y);
+            r.anchoredPosition = new Vector2(left + r.pivot.x * (right - left), r.anchoredPosition.y);
+        }
+
+        // "Saved a backup (6:48 PM)" and the like appear in the hint line of the last section for a few seconds.
+        void SayBackup(string text)
+        {
+            Debug.Log(LOG + text);
+            if (backupHint == null) return;
+            backupHint.text = text;
+            backupHintResetAt = Time.unscaledTime + 8f;
         }
 
         void OnClose()
@@ -706,13 +880,54 @@ namespace WarudoImporter
             }
         }
 
-        // ----- recent files -----
+        // ----- pop-ups: never taller than the screen -----
 
         /// <summary>
-        /// A "Recent files" button at the right end of the file row, plus the overlay it opens.
-        /// Both are built here so the .vnobj does not have to be rebuilt.
+        /// Puts a pop-up (a child of the window) below the window's title bar, centred, at most
+        /// <paramref name="full"/> tall and always inside the canvas with a small margin. Run it each time the pop-up opens.
         /// </summary>
-        void AddRecentFiles()
+        void PlacePopup(RectTransform panel, float full, float width)
+        {
+            RectTransform wrt = window.GetComponent<RectTransform>();
+            RectTransform cv = wrt.parent as RectTransform;
+            float top = wrt.rect.yMax - 38f;
+            float lowest = -100000f, highest = 100000f;
+            if (cv != null && cv.rect.height > 50f)
+            {
+                Vector3[] c = new Vector3[4];
+                cv.GetWorldCorners(c);
+                Vector3 lo = wrt.InverseTransformPoint(c[0]);
+                Vector3 hi = wrt.InverseTransformPoint(c[2]);
+                lowest = lo.y + 12f;
+                highest = hi.y - 12f;
+            }
+            if (top > highest) top = highest;
+            float h = Mathf.Min(full, top - lowest);
+            h = Mathf.Max(h, Mathf.Min(160f, highest - lowest));
+            if (top - h < lowest) top = lowest + h;
+            panel.sizeDelta = new Vector2(width, h);
+            panel.anchoredPosition = new Vector2((wrt.rect.width - width) * 0.5f, top - wrt.rect.yMax);
+        }
+
+        // The bone picker (made in the prefab) stretches with its height so its list can scroll.
+        void PrepareBonePicker()
+        {
+            if (pickerWindow == null) return;
+            RectTransform sv = FindRect("PickerScrollView");
+            if (sv != null) PluginChrome.Stretch(sv, 10f, 36f, 10f, 10f);
+            pickerWindow.AddComponent<SwallowScroll>();
+        }
+
+        /// <summary>Keeps the mouse wheel over a pop-up from also scrolling the window behind it.</summary>
+        sealed class SwallowScroll : MonoBehaviour, UnityEngine.EventSystems.IScrollHandler
+        {
+            public void OnScroll(UnityEngine.EventSystems.PointerEventData e) { e.Use(); }
+        }
+
+        // ----- recent files -----
+
+        /// <summary>A "Recent files" button at the right end of the file row.</summary>
+        void AddRecentButton()
         {
             try
             {
@@ -730,35 +945,51 @@ namespace WarudoImporter
                 Button open = MakeButton(browse.transform.parent, "Button_Recent", "Recent files",
                                          right - bw, -brt.anchoredPosition.y, bw, brt.sizeDelta.y);
                 open.onClick.AddListener(ToggleRecent);
+            }
+            catch (Exception e) { Debug.LogWarning(LOG + "recent files button: " + e.Message); }
+        }
 
+        /// <summary>
+        /// The pop-up the button opens. Built after the window's own sections so it is a plain child of
+        /// the window: it is placed, and cut to the screen height, every time it opens.
+        /// </summary>
+        void BuildRecentPanel()
+        {
+            try
+            {
+                if (window == null || recentPanel != null) return;
                 RectTransform wrt = window.GetComponent<RectTransform>();
-                const float pw = 500f;
-                const float ph = 404f;
+                const float pw = RECENT_W;
                 recentPanel = new GameObject("Panel_Recent", typeof(RectTransform));
-                RectTransform prt = recentPanel.GetComponent<RectTransform>();
-                prt.SetParent(wrt, false);
-                prt.anchorMin = new Vector2(0f, 1f); prt.anchorMax = new Vector2(0f, 1f); prt.pivot = new Vector2(0f, 1f);
-                prt.sizeDelta = new Vector2(pw, ph);
-                prt.anchoredPosition = new Vector2((wrt.rect.width - pw) * 0.5f, -72f);
+                recentRt = recentPanel.GetComponent<RectTransform>();
+                recentRt.SetParent(wrt, false);
+                recentRt.anchorMin = new Vector2(0f, 1f); recentRt.anchorMax = new Vector2(0f, 1f); recentRt.pivot = new Vector2(0f, 1f);
+                recentRt.sizeDelta = new Vector2(pw, 300f);
                 Image bg = recentPanel.AddComponent<Image>();
                 bg.color = new Color(0.10f, 0.11f, 0.14f, 0.99f);
+                recentPanel.AddComponent<SwallowScroll>();
 
-                Text title = MakeLabel(prt, "Title", "Recent files", 10f, 6f, pw - 100f, 24f);
+                Text title = MakeLabel(recentRt, "Recent_Title", "Recent files", 10f, 6f, pw - 100f, 24f);
                 title.fontSize = 13; title.fontStyle = FontStyle.Bold;
-                Button close = MakeButton(prt, "Close", "Close", pw - 82f, 8f, 72f, 22f);
+                Button close = MakeButton(recentRt, "Recent_Close", "Close", pw - 82f, 8f, 72f, 22f);
                 close.onClick.AddListener(CloseRecent);
 
-                GameObject listGo = new GameObject("RecentList", typeof(RectTransform));
-                recentList = listGo.GetComponent<RectTransform>();
-                recentList.SetParent(prt, false);
-                recentList.anchorMin = new Vector2(0f, 1f); recentList.anchorMax = new Vector2(0f, 1f); recentList.pivot = new Vector2(0f, 1f);
-                recentList.anchoredPosition = new Vector2(10f, -36f);
-                recentList.sizeDelta = new Vector2(pw - 20f, RecentFiles.Max * 40f);
+                // The list: stretches with the panel and scrolls (slim bar on the right).
+                RectTransform content;
+                RectTransform sv = MakeScrollView(recentRt, "RecentScrollView", out content, pw - 20f - 12f);
+                PluginChrome.Stretch(sv, 10f, 36f, 10f, 46f);
+                recentList = content;
 
-                recentClearBtn = MakeButton(prt, "Clear", "Clear list", 10f, ph - 34f, 90f, 24f);
+                recentClearBtn = MakeButton(recentRt, "Recent_Clear", "Clear list", 10f, 0f, 90f, 24f);
+                RectTransform crt = (RectTransform)recentClearBtn.transform;
+                crt.anchorMin = new Vector2(0f, 0f); crt.anchorMax = new Vector2(0f, 0f); crt.pivot = new Vector2(0f, 0f);
+                crt.anchoredPosition = new Vector2(10f, 10f);
                 recentClearBtn.onClick.AddListener(ClearRecent);
-                Text hint = MakeLabel(prt, "Hint", "Loads the file just like Browse does. The x only removes it from this list.",
-                                      110f, ph - 36f, pw - 120f, 28f);
+                Text hint = MakeLabel(recentRt, "Hint", "Loads the file just like Browse does. The x only removes it from this list.",
+                                      110f, 0f, pw - 120f, 28f);
+                RectTransform hrt = hint.rectTransform;
+                hrt.anchorMin = new Vector2(0f, 0f); hrt.anchorMax = new Vector2(0f, 0f); hrt.pivot = new Vector2(0f, 0f);
+                hrt.anchoredPosition = new Vector2(110f, 8f);
                 hint.fontSize = 10;
                 hint.color = new Color(0.62f, 0.65f, 0.72f);
 
@@ -767,11 +998,73 @@ namespace WarudoImporter
             catch (Exception e) { Debug.LogWarning(LOG + "recent files UI: " + e.Message); }
         }
 
+        /// <summary>
+        /// A scroll view made in code: a masked viewport, a content rectangle (top-left, fixed width) and a slim
+        /// bar on the right. Rows go into <paramref name="content"/>.
+        /// </summary>
+        RectTransform MakeScrollView(Transform parent, string name, out RectTransform content, float contentWidth)
+        {
+            const float barW = 8f;
+            GameObject sv = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(ScrollRect));
+            RectTransform svr = (RectTransform)sv.transform;
+            svr.SetParent(parent, false);
+            svr.anchorMin = new Vector2(0f, 1f); svr.anchorMax = new Vector2(0f, 1f); svr.pivot = new Vector2(0f, 1f);
+            svr.sizeDelta = new Vector2(contentWidth + 4f + barW, 100f);
+            sv.GetComponent<Image>().color = new Color(0.08f, 0.08f, 0.10f, 0.92f);
+
+            GameObject vp = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(RectMask2D));
+            RectTransform vprt = (RectTransform)vp.transform;
+            vprt.SetParent(svr, false);
+            vprt.anchorMin = Vector2.zero; vprt.anchorMax = Vector2.one; vprt.pivot = new Vector2(0f, 1f);
+            vprt.offsetMin = new Vector2(2f, 2f);
+            vprt.offsetMax = new Vector2(-2f - barW, -2f);
+            vp.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.001f);
+
+            GameObject cgo = new GameObject(name + "Content", typeof(RectTransform));
+            content = (RectTransform)cgo.transform;
+            content.SetParent(vprt, false);
+            content.anchorMin = new Vector2(0f, 1f); content.anchorMax = new Vector2(0f, 1f); content.pivot = new Vector2(0f, 1f);
+            content.sizeDelta = new Vector2(contentWidth, 40f);
+            content.anchoredPosition = Vector2.zero;
+
+            GameObject bgo = new GameObject("Bar", typeof(RectTransform), typeof(Image), typeof(Scrollbar));
+            RectTransform brt = (RectTransform)bgo.transform;
+            brt.SetParent(svr, false);
+            brt.anchorMin = new Vector2(1f, 0f); brt.anchorMax = new Vector2(1f, 1f); brt.pivot = new Vector2(1f, 0.5f);
+            brt.sizeDelta = new Vector2(barW, -4f);
+            brt.anchoredPosition = new Vector2(-2f, 0f);
+            bgo.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.10f);
+            GameObject hgo = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+            RectTransform hrt = (RectTransform)hgo.transform;
+            hrt.SetParent(brt, false);
+            hrt.anchorMin = Vector2.zero; hrt.anchorMax = Vector2.one;
+            hrt.offsetMin = Vector2.zero; hrt.offsetMax = Vector2.zero;
+            Image himg = hgo.GetComponent<Image>();
+            himg.color = new Color(0.78f, 0.82f, 0.9f, 0.55f);
+            Scrollbar sb = bgo.GetComponent<Scrollbar>();
+            sb.handleRect = hrt;
+            sb.targetGraphic = himg;
+            sb.direction = Scrollbar.Direction.BottomToTop;
+
+            ScrollRect sr = sv.GetComponent<ScrollRect>();
+            sr.viewport = vprt;
+            sr.content = content;
+            sr.horizontal = false;
+            sr.vertical = true;
+            sr.movementType = ScrollRect.MovementType.Clamped;
+            sr.scrollSensitivity = 18f;
+            sr.verticalScrollbar = sb;
+            sr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+            return svr;
+        }
+
         void ToggleRecent()
         {
             if (recentPanel == null) return;
             if (recentPanel.activeSelf) { CloseRecent(); return; }
             RebuildRecent();
+            float full = 36f + Mathf.Max(1, recent.Count) * RECENT_ROW + 12f + 46f;
+            PlacePopup(recentRt, full, RECENT_W);
             recentPanel.SetActive(true);
             recentPanel.transform.SetAsLastSibling();
         }
@@ -786,6 +1079,7 @@ namespace WarudoImporter
             recent.Clear();
             SaveSettings();
             RebuildRecent();
+            if (recentRt != null) PlacePopup(recentRt, 36f + RECENT_ROW + 12f + 46f, RECENT_W);
             Debug.Log(LOG + "Recent files: list cleared.");
         }
 
@@ -799,11 +1093,12 @@ namespace WarudoImporter
                 if (recent.Count == 0)
                 {
                     MakeLabel(recentList, "Empty", "Nothing here yet. Files you load will show up here.",
-                              4f, 6f, recentList.rect.width - 8f, 22f);
+                              4f, 6f, recentList.sizeDelta.x - 8f, 22f);
+                    SetContentHeight(recentList, RECENT_ROW);
                     return;
                 }
 
-                float w = recentList.rect.width;
+                float w = recentList.sizeDelta.x;
                 Color good = new Color(0.88f, 0.9f, 0.95f);
                 Color dim = new Color(0.52f, 0.54f, 0.58f);
                 for (int i = 0; i < recent.Count; i++)
@@ -811,7 +1106,7 @@ namespace WarudoImporter
                     string path = recent[i].path;
                     bool exists = false;
                     try { exists = File.Exists(path); } catch { }
-                    float y = i * 40f;
+                    float y = i * RECENT_ROW;
 
                     if (i % 2 == 0)
                     {
@@ -820,7 +1115,7 @@ namespace WarudoImporter
                         srt.SetParent(recentList, false);
                         srt.anchorMin = new Vector2(0f, 1f); srt.anchorMax = new Vector2(0f, 1f); srt.pivot = new Vector2(0f, 1f);
                         srt.anchoredPosition = new Vector2(0f, -y);
-                        srt.sizeDelta = new Vector2(w, 40f);
+                        srt.sizeDelta = new Vector2(w, RECENT_ROW);
                         Image si = stripe.AddComponent<Image>();
                         si.color = new Color(1f, 1f, 1f, 0.04f);
                         si.raycastTarget = false;
@@ -852,7 +1147,7 @@ namespace WarudoImporter
                     Button rm = MakeButton(recentList, "Remove_" + i, "x", w - 26f, y + 8f, 22f, 22f);
                     rm.onClick.AddListener(delegate { RemoveRecent(captured); });
                 }
-                SetContentHeight(recentList, recent.Count * 40f);
+                SetContentHeight(recentList, recent.Count * RECENT_ROW);
             }
             catch (Exception e) { Debug.LogWarning(LOG + "recent list: " + e.Message); }
         }
@@ -872,6 +1167,8 @@ namespace WarudoImporter
             RecentFiles.Remove(recent, path);
             SaveSettings();
             RebuildRecent();
+            if (recentRt != null && recentPanel != null && recentPanel.activeSelf)
+                PlacePopup(recentRt, 36f + Mathf.Max(1, recent.Count) * RECENT_ROW + 12f + 46f, RECENT_W);
         }
 
         // ----- bone mapping list -----
@@ -928,9 +1225,16 @@ namespace WarudoImporter
         {
             if (pickerWindow == null || pickerContent == null || template == null) return;
             pickerBone = bone;
-            if (pickerTitle != null) pickerTitle.text = "Assign " + bone;
+            if (pickerTitle != null)
+            {
+                pickerTitle.text = "Assign " + bone;
+                // The "?" sits right behind the words, so the title box is cut to its text.
+                RectTransform trt = pickerTitle.rectTransform;
+                trt.sizeDelta = new Vector2(Mathf.Min(224f, pickerTitle.preferredWidth + 22f), trt.sizeDelta.y);
+            }
             pickerWindow.SetActive(true);
             pickerWindow.transform.SetAsLastSibling();
+            PlacePopup((RectTransform)pickerWindow.transform, PICKER_H, 320f);
 
             ClearChildren(pickerContent);
             Transform[] all = template.GetComponentsInChildren<Transform>(true);
@@ -1214,7 +1518,14 @@ namespace WarudoImporter
         static void ClearChildren(RectTransform rt)
         {
             if (rt == null) return;
-            for (int i = rt.childCount - 1; i >= 0; i--) Destroy(rt.GetChild(i).gameObject);
+            for (int i = rt.childCount - 1; i >= 0; i--) KillGo(rt.GetChild(i).gameObject);
+        }
+
+        // Destroy at run time, DestroyImmediate in the editor (the offline picture test).
+        static void KillGo(GameObject go)
+        {
+            if (go == null) return;
+            if (Application.isPlaying) Destroy(go); else DestroyImmediate(go);
         }
 
         static void SetContentHeight(RectTransform rt, float h)
@@ -1294,99 +1605,6 @@ namespace WarudoImporter
             tg.targetGraphic = bg;
             tg.graphic = check;
             return tg;
-        }
-
-        // ----- tooltips -----
-
-        void BuildTooltips()
-        {
-            Dictionary<string, string> tips = new Dictionary<string, string>();
-            tips["Browse"] = "Pick a .warudo file. It is a uMod container holding a Unity AssetBundle, and " +
-                             "the model, materials and skeleton are read straight out of it.";
-            tips["Analyze"] = "Unpacks and inspects the mod without touching your current avatar: rig type, " +
-                              "meshes, blendshapes, shaders and which humanoid bones were recognised.";
-            tips["Import"] = "Hands the prepared model to VNyan's own avatar loader, so it behaves exactly " +
-                             "like a .vsfavatar: tracking, expressions, gestures, chains and node graph all apply.";
-            tips["ExportPhys"] = "Warudo models carry VRChat PhysBone components that do nothing outside " +
-                                 "VRChat. This writes a physbones.json for the PhysBones plugin instead. " +
-                                 "Open it and press Reload.";
-            tips["ConvertDynBone"] = "Convert the mod's physics into VNyan's built-in DynamicBone at import, " +
-                                     "the way Warudo does. Revives VRChat PhysBones (via the bundled VRC " +
-                                     "stubs) and VRM SpringBones and turns them into live Dynamic Bones, " +
-                                     "with no separate plugin needed. Leave the PhysBones-JSON export for when " +
-                                     "you'd rather drive it through the PhysBones plugin instead.";
-            tips["StripAnimators"] = "Removes Animators on child objects. They were authored for another host " +
-                                     "and would fight VNyan's tracking on the root Animator.";
-            tips["DisableConstraints"] = "Turns off rotation/position constraints baked into the mod, which " +
-                                         "otherwise yank bones away from the tracked pose.";
-            tips["GenColliders"] = "Also emit body colliders (head, chest, hips, arms, legs) so hair and skirts " +
-                                   "do not sink through the model.";
-            tips["PhysScale"] = "Multiplies every generated collider and bone radius. Raise it for tall models, " +
-                                "lower it for chibi proportions.";
-            tips["Chains"] = "Bones detected as swaying (hair, skirt, tail, ears, breast, misc). Untick anything " +
-                             "you would rather keep rigid.";
-            tips["Bones"] = "The 15 bones Unity requires for a humanoid rig. Red means auto-detection failed: " +
-                            "use Pick to assign it, then Analyze again.";
-            AddTooltips(tips);
-        }
-
-        void AddTooltips(Dictionary<string, string> tips)
-        {
-            foreach (KeyValuePair<string, string> kv in tips)
-            {
-                Button chip = Find<Button>("Help_" + kv.Key);
-                if (chip == null) continue;
-                string id = kv.Key;
-                string body = kv.Value;
-                RectTransform anchor = chip.GetComponent<RectTransform>();
-                chip.onClick.AddListener(delegate { ToggleTip(id, body, anchor); });
-            }
-        }
-
-        void ToggleTip(string id, string body, RectTransform anchor)
-        {
-            if (tipBubble != null && tipBubble.activeSelf && tipOwner == id) { HideTip(); return; }
-            EnsureTipBubble();
-            tipOwner = id;
-            tipLeaveAt = -1f;
-
-            Text t = tipBubble.transform.Find("Body").GetComponent<Text>();
-            t.text = body;
-            tipBubble.SetActive(true);
-            tipBubble.transform.SetAsLastSibling();
-
-            RectTransform brt = tipBubble.GetComponent<RectTransform>();
-            RectTransform parent = window.GetComponent<RectTransform>();
-            Vector3 local = parent.InverseTransformPoint(anchor.position);
-            float halfW = parent.rect.width * 0.5f;
-            float x = Mathf.Clamp(local.x, -halfW + 150f, halfW - 150f);
-            brt.localPosition = new Vector3(x, local.y + 70f, 0f);
-        }
-
-        void EnsureTipBubble()
-        {
-            if (tipBubble != null) return;
-            tipBubble = new GameObject("Tooltip", typeof(RectTransform));
-            RectTransform rt = tipBubble.GetComponent<RectTransform>();
-            rt.SetParent(window.transform, false);
-            rt.sizeDelta = new Vector2(280f, 96f);
-            Image bg = tipBubble.AddComponent<Image>();
-            bg.color = new Color(0.09f, 0.10f, 0.14f, 0.98f);
-
-            Text body = MakeLabel(rt, "Body", "", 8f, 8f, 244f, 80f);
-            body.fontSize = 11;
-            body.alignment = TextAnchor.UpperLeft;
-
-            Button close = MakeButton(rt, "Close", "x", 258f, 4f, 16f, 16f);
-            close.onClick.AddListener(HideTip);
-            tipBubble.SetActive(false);
-        }
-
-        void HideTip()
-        {
-            if (tipBubble != null) tipBubble.SetActive(false);
-            tipOwner = null;
-            tipLeaveAt = -1f;
         }
     }
 }

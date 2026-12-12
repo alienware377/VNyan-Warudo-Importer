@@ -958,6 +958,15 @@ namespace WarudoImporter
         /// </summary>
         public static void AddBackupButtons(GameObject window, string pluginName, string[] configPaths, Action saveNow)
         {
+            AddBackupButtons(window, pluginName, configPaths, saveNow, null);
+        }
+
+        /// <summary>
+        /// Same, and "Saved a backup" style messages go to <paramref name="say"/> (the plugin's status line, which stays
+        /// visible) instead of a small note next to the buttons. Works before and after <see cref="CapWindow"/>.
+        /// </summary>
+        public static void AddBackupButtons(GameObject window, string pluginName, string[] configPaths, Action saveNow, Action<string> say)
+        {
             try
             {
                 if (window == null || string.IsNullOrEmpty(pluginName)) return;
@@ -965,11 +974,12 @@ namespace WarudoImporter
                 if (wrt == null) return;
                 Transform have = wrt.Find(BackupHostName);
                 BackupUi ui = have != null ? have.GetComponent<BackupUi>() : null;
-                if (ui != null) { ui.Setup(wrt, pluginName, configPaths, saveNow); return; }
+                if (ui != null) { ui.Setup(wrt, pluginName, configPaths, saveNow); ui.say = say; return; }
                 GameObject host = new GameObject(BackupHostName, typeof(RectTransform));
                 host.GetComponent<RectTransform>().SetParent(wrt, false);
                 ui = host.AddComponent<BackupUi>();
                 ui.Setup(wrt, pluginName, configPaths, saveNow);
+                ui.say = say;
                 ui.BuildButtons();
             }
             catch (Exception e) { Debug.Log("[" + pluginName + "] backup buttons not added: " + e.Message); }
@@ -999,6 +1009,7 @@ namespace WarudoImporter
             string plugin = "", root = "";
             string[] paths = new string[0];
             Action saveNow;
+            internal Action<string> say;
             Font font = null;   // null: the built-in font
             GameObject popup;
             RectTransform noteRt;
@@ -1026,12 +1037,16 @@ namespace WarudoImporter
 
             void Say(string s) { Debug.Log("[" + plugin + "] " + s); }
 
+            // where the rows are: the scroll area of a capped window, else the window itself
+            RectTransform Frame() { return ContentRoot(window); }
+
             // ---- the two buttons in the bottom row
 
             public void BuildButtons()
             {
                 const float gapToRow = 6f, pair = 4f;
                 float L, R, top, bottom;
+                RectTransform window = Frame();
                 List<RectTransform> row = BottomRow(window, out L, out R, out top, out bottom);
                 float span = R - L;
                 float bw = 58f;
@@ -1060,12 +1075,12 @@ namespace WarudoImporter
                     top = bottom + h;
                 }
                 rowTop = bottom + h;
-                PlaceButton("Back up", R - bw - pair - bw, R - bw - pair, bottom, h, delegate { OnBackup(); });
-                PlaceButton("Restore", R - bw, R, bottom, h, delegate { OnRestore(); });
+                PlaceButton(window, "Back up", R - bw - pair - bw, R - bw - pair, bottom, h, delegate { OnBackup(); });
+                PlaceButton(window, "Restore", R - bw, R, bottom, h, delegate { OnRestore(); });
             }
 
             // bottom-right anchored, so the buttons stay in the corner whatever the window does
-            void PlaceButton(string label, float left, float right, float bottom, float h, UnityAction onClick)
+            void PlaceButton(RectTransform window, string label, float left, float right, float bottom, float h, UnityAction onClick)
             {
                 MakeButton(window, label, font, 0f, 0f, right - left, h, GreyBtn, onClick);
                 RectTransform r = (RectTransform)window.GetChild(window.childCount - 1);
@@ -1215,30 +1230,50 @@ namespace WarudoImporter
                 }
             }
 
-            // ---- the short note above the buttons
+            // ---- the short note
 
+            // Goes to the plugin's status line when it gave one. Otherwise a small note right under the buttons,
+            // in the same place as the buttons (inside the section and the scroll area they are in).
             void ShowNote(string text)
             {
                 if (window == null) return;
-                if (noteRt == null)
+                if (say != null)
                 {
-                    Transform old = window.Find(BackupNoteName);
+                    try { say(text); } catch (Exception e) { Say("status line: " + e.Message); }
+                    return;
+                }
+                Transform bt = FindDeep(window, "Btn_Restore");
+                RectTransform btn = bt as RectTransform;
+                RectTransform host = btn != null ? btn.parent as RectTransform : window;
+                if (host == null) host = window;
+                if (noteRt == null || noteRt.parent != host)
+                {
+                    Transform old = FindDeep(window, BackupNoteName);
                     if (old != null) UnityEngine.Object.Destroy(old.gameObject);
                     GameObject go = new GameObject(BackupNoteName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
                     noteRt = go.GetComponent<RectTransform>();
-                    noteRt.SetParent(window, false);
+                    noteRt.SetParent(host, false);
                     go.GetComponent<Image>().color = new Color(0.08f, 0.10f, 0.11f, 0.96f);
                     go.GetComponent<Image>().raycastTarget = false;
                     noteText = MakeText(noteRt, "", font, 11, FontStyle.Normal);
                     noteText.color = new Color(0.88f, 0.96f, 0.90f, 1f);
                 }
                 noteText.text = text;
-                float w = Mathf.Min(window.rect.width - 16f, text.Length * 6.4f + 18f);
-                noteRt.anchorMin = new Vector2(1f, 0f);
-                noteRt.anchorMax = new Vector2(1f, 0f);
-                noteRt.pivot = new Vector2(1f, 0f);
+                float w = Mathf.Min(host.rect.width - 16f, text.Length * 6.4f + 18f);
+                float right = host.rect.width - 10f, below = 0f;
+                if (btn != null)
+                {
+                    Vector3[] c = new Vector3[4];
+                    btn.GetWorldCorners(c);
+                    Vector3 a = host.InverseTransformPoint(c[0]), z = host.InverseTransformPoint(c[2]);
+                    right = z.x - host.rect.xMin;
+                    below = host.rect.yMax - a.y + 2f;
+                }
+                noteRt.anchorMin = new Vector2(0f, 1f);
+                noteRt.anchorMax = new Vector2(0f, 1f);
+                noteRt.pivot = new Vector2(1f, 1f);
                 noteRt.sizeDelta = new Vector2(w, 20f);
-                noteRt.anchoredPosition = new Vector2(-10f, rowTop + 5f - window.rect.yMin);
+                noteRt.anchoredPosition = new Vector2(right, -below);
                 noteRt.gameObject.SetActive(true);
                 noteRt.SetAsLastSibling();
                 noteUntil = Time.unscaledTime + 7f;
@@ -1331,6 +1366,1231 @@ namespace WarudoImporter
                     MakeButton(rt, "Restore", font, 12f + iw - 64f, y, 64f, 22f, UpdBg, delegate { DoRestore(pick); });
                     y -= 26f;
                 }
+            }
+        }
+
+
+        // ------------------------------------------------------------------ window cap, title sections, help chips, side panels
+        // Shared window pieces (2026-12-11). All of it is opt-in: nothing runs until a plugin calls it.
+        // Order for a plugin: build the window as before, then CapWindow, then TitleTree.Build, then HelpChips.
+        // The calls and what plugin code has to change are described in UI_API.md.
+
+        const string CapViewName = "Cap_View";
+        const string CapContentName = "Cap_Content";
+        const string CapBarName = "Cap_Bar";
+
+        /// <summary>Settings for <see cref="CapWindow"/>.</summary>
+        public sealed class CapOptions
+        {
+            /// <summary>Height of the part that never scrolls (title bar, status line), measured from the window top.</summary>
+            public float HeaderHeight = 58f;
+            /// <summary>The window is at most the canvas height minus this.</summary>
+            public float Margin = 24f;
+            /// <summary>The window is never made shorter than this just because the canvas is small.</summary>
+            public float MinHeight = 200f;
+            /// <summary>Direct children of the window that stay where they are and never scroll (Title, Label_Status ...).</summary>
+            public string[] Pinned = new string[0];
+            /// <summary>More direct children to leave alone (side panels, popups). Anything outside the window sideways is left alone too.</summary>
+            public string[] Keep = new string[0];
+        }
+
+        /// <summary>
+        /// Wraps everything below the title bar into a masked, scrollable area with a slim scroll bar. After this the
+        /// window is never taller than its canvas minus the margin, and it follows the plugin growing or shrinking its
+        /// content (<see cref="SetContentHeight"/>, <see cref="GrowContent"/>) and the canvas changing size. The rows keep
+        /// their coordinates (they are now children of <see cref="ContentRoot"/>, whose top-left is the old window
+        /// top-left), so existing layout code keeps working as long as it uses ContentHeight instead of the window's
+        /// own height. Safe to call twice. Returns false (and changes nothing) when it fails.
+        /// </summary>
+        public static bool CapWindow(RectTransform window, CapOptions options)
+        {
+            try
+            {
+                if (window == null) return false;
+                if (options == null) options = new CapOptions();
+                WindowCap have = window.GetComponent<WindowCap>();
+                if (have != null) { have.opt = options; have.Apply(); return true; }
+
+                float w = window.rect.width, h = window.rect.height;
+                GameObject vgo = new GameObject(CapViewName, typeof(RectTransform), typeof(RectMask2D));
+                RectTransform view = (RectTransform)vgo.transform;
+                view.SetParent(window, false);
+                view.anchorMin = Vector2.zero;
+                view.anchorMax = Vector2.one;
+                view.pivot = new Vector2(0f, 1f);
+                view.offsetMin = Vector2.zero;
+                view.offsetMax = new Vector2(0f, -options.HeaderHeight);
+
+                GameObject cgo = new GameObject(CapContentName, typeof(RectTransform));
+                RectTransform content = (RectTransform)cgo.transform;
+                content.SetParent(view, false);
+                content.anchorMin = new Vector2(0f, 1f);
+                content.anchorMax = new Vector2(0f, 1f);
+                content.pivot = new Vector2(0f, 1f);
+                content.sizeDelta = new Vector2(w, h);
+                content.anchoredPosition = new Vector2(0f, options.HeaderHeight);
+
+                List<RectTransform> move = new List<RectTransform>();
+                for (int i = 0; i < window.childCount; i++)
+                {
+                    RectTransform c = window.GetChild(i) as RectTransform;
+                    if (c == null || c == view) continue;
+                    if (StaysOnWindow(window, c, options)) continue;
+                    move.Add(c);
+                }
+                for (int i = 0; i < move.Count; i++) move[i].SetParent(content, false);
+
+                WindowCap cap = window.gameObject.AddComponent<WindowCap>();
+                cap.win = window;
+                cap.view = view;
+                cap.content = content;
+                cap.opt = options;
+                cap.full = h;
+                cap.BuildBar();
+                cap.Apply();
+                Debug.Log("[" + window.name + "] window cap: " + move.Count + " row(s) moved into the scroll area, height " + Mathf.RoundToInt(h)
+                    + ", shown " + Mathf.RoundToInt(window.rect.height));
+                return true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[" + (window != null ? window.name : "window") + "] window cap failed: " + e.Message);
+                return false;
+            }
+        }
+
+        // Children that are not part of the scrolled rows: pinned and kept ones, the chrome's own, side panels.
+        static bool StaysOnWindow(RectTransform window, RectTransform c, CapOptions o)
+        {
+            string n = c.name;
+            if (n == CloseXName || n == UpdateName || n == BackupHostName || n == RestorePopupName || n == BackupNoteName || n == "Panel_UpdatePopup") return true;
+            if (n.StartsWith("Cap_")) return true;
+            if (o.Pinned != null && Array.IndexOf(o.Pinned, n) >= 0) return true;
+            if (o.Keep != null && Array.IndexOf(o.Keep, n) >= 0) return true;
+            if (c.GetComponent<SidePanelFollower>() != null) return true;
+            Vector3 mid = window.InverseTransformPoint(c.TransformPoint(c.rect.center));
+            float x = mid.x - window.rect.xMin;
+            return x < 0f || x > window.rect.width;
+        }
+
+        /// <summary>Where the rows of a capped window live (its top-left is the window's old top-left). The window itself when it is not capped.</summary>
+        public static RectTransform ContentRoot(RectTransform window)
+        {
+            if (window == null) return null;
+            WindowCap cap = window.GetComponent<WindowCap>();
+            return cap != null && cap.content != null ? cap.content : window;
+        }
+
+        /// <summary>The full height of the rows (what the window's own height used to be). Not the shown height.</summary>
+        public static float ContentHeight(RectTransform window)
+        {
+            if (window == null) return 0f;
+            WindowCap cap = window.GetComponent<WindowCap>();
+            return cap != null ? cap.full : window.rect.height;
+        }
+
+        /// <summary>Sets the full height of the rows. The window grows or shrinks to fit (never past the cap), the top stays where it was.</summary>
+        public static void SetContentHeight(RectTransform window, float height)
+        {
+            if (window == null) return;
+            WindowCap cap = window.GetComponent<WindowCap>();
+            if (cap != null) cap.SetFull(height);
+            else ResizeKeepTop(window, height, true);
+        }
+
+        /// <summary>Same as SetContentHeight(window, ContentHeight(window) + delta).</summary>
+        public static void GrowContent(RectTransform window, float delta)
+        {
+            SetContentHeight(window, ContentHeight(window) + delta);
+        }
+
+        /// <summary>The shown height of the window right now.</summary>
+        public static float ShownHeight(RectTransform window)
+        {
+            return window == null ? 0f : window.rect.height;
+        }
+
+        /// <summary>Scrolls a capped window so the rows between two y values (measured down from the content top) are in view.</summary>
+        public static void ScrollIntoView(RectTransform window, float top, float bottom)
+        {
+            WindowCap cap = window != null ? window.GetComponent<WindowCap>() : null;
+            if (cap != null) cap.ShowRange(top, bottom);
+        }
+
+        /// <summary>Finds a descendant by name (depth first), also inside the scroll area and the title sections. Null when there is none.</summary>
+        public static Transform FindDeep(Transform root, string name)
+        {
+            if (root == null) return null;
+            if (root.name == name) return root;
+            for (int i = 0; i < root.childCount; i++)
+            {
+                Transform f = FindDeep(root.GetChild(i), name);
+                if (f != null) return f;
+            }
+            return null;
+        }
+
+        /// <summary>Visits the direct children of the rows (the window's own children plus every row in the scroll area and the sections).</summary>
+        public static List<RectTransform> AllRows(RectTransform window)
+        {
+            List<RectTransform> list = new List<RectTransform>();
+            if (window == null) return list;
+            CollectRows(ContentRoot(window), list);
+            return list;
+        }
+
+        static void CollectRows(Transform t, List<RectTransform> list)
+        {
+            for (int i = 0; i < t.childCount; i++)
+            {
+                RectTransform c = t.GetChild(i) as RectTransform;
+                if (c == null) continue;
+                if (c.name.StartsWith("Tree_Sec_")) CollectRows(c, list);
+                else list.Add(c);
+            }
+        }
+
+        // Changes a window's height, keeps its top edge where it was. When it grows past the bottom of the canvas it moves up.
+        internal static void ResizeKeepTop(RectTransform rt, float h, bool pullUp)
+        {
+            float old = rt.rect.height;
+            if (Mathf.Abs(old - h) < 0.01f) return;
+            RectTransform cp = rt.parent as RectTransform;
+            bool wasTooTall = cp != null && cp.rect.height > 50f && old > cp.rect.height - 4f;
+            float s = Mathf.Abs(rt.localScale.y);
+            float top = rt.localPosition.y + (1f - rt.pivot.y) * old * s;
+            rt.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, h);
+            Vector3 lp = rt.localPosition;
+            lp.y = top - (1f - rt.pivot.y) * h * s;
+            rt.localPosition = lp;
+            if (wasTooTall) ClampVertical(rt);
+            else if (pullUp && h > old) KeepBottomOnCanvas(rt);
+        }
+
+        /// <summary>Moves a window that is no taller than the canvas so its top and bottom are both on the canvas (top first).</summary>
+        internal static void ClampVertical(RectTransform rt)
+        {
+            RectTransform p = rt.parent as RectTransform;
+            if (p == null || p.rect.height < 50f) return;
+            Rect pr = p.rect;
+            float s = Mathf.Abs(rt.localScale.y);
+            float h = rt.rect.height * s;
+            Vector3 lp = rt.localPosition;
+            float top = lp.y + (1f - rt.pivot.y) * h;
+            float bottom = top - h;
+            if (bottom < pr.yMin + 4f) top += pr.yMin + 4f - bottom;
+            if (top > pr.yMax - 4f) top = pr.yMax - 4f;
+            lp.y = top - (1f - rt.pivot.y) * h;
+            rt.localPosition = lp;
+        }
+
+        static void KeepBottomOnCanvas(RectTransform rt)
+        {
+            RectTransform p = rt.parent as RectTransform;
+            if (p == null || p.rect.height < 50f) return;
+            Rect pr = p.rect;
+            float s = Mathf.Abs(rt.localScale.y);
+            Vector3 lp = rt.localPosition;
+            float top = lp.y + (1f - rt.pivot.y) * rt.rect.height * s;
+            float bottom = top - rt.rect.height * s;
+            float minBottom = pr.yMin + 4f;
+            if (bottom >= minBottom) return;
+            float up = Mathf.Min(minBottom - bottom, Mathf.Max(0f, pr.yMax - 4f - top));
+            lp.y += up;
+            rt.localPosition = lp;
+        }
+
+        /// <summary>The runner on a capped window: clips and scrolls the rows, draws the bar, follows the canvas.</summary>
+        internal sealed class WindowCap : MonoBehaviour, UnityEngine.EventSystems.IScrollHandler
+        {
+            internal RectTransform win, view, content, bar, handle;
+            internal CapOptions opt = new CapOptions();
+            internal float full, scroll;
+            Vector2 lastCanvas;
+            float lastW;
+            bool warned;
+            const float BarW = 7f;
+
+            internal float CapHeight()
+            {
+                RectTransform p = win.parent as RectTransform;
+                if (p == null || p.rect.height < 50f) return 100000f;
+                return Mathf.Max(opt.MinHeight, p.rect.height - opt.Margin);
+            }
+
+            internal void SetFull(float h)
+            {
+                full = Mathf.Max(h, opt.HeaderHeight + 40f);
+                Apply();
+            }
+
+            internal void Apply()
+            {
+                try
+                {
+                    if (win == null || content == null) return;
+                    float vis = Mathf.Min(full, CapHeight());
+                    ResizeKeepTop(win, vis, true);
+                    float max = Mathf.Max(0f, full - vis);
+                    scroll = Mathf.Clamp(scroll, 0f, max);
+                    float w = win.rect.width;
+                    lastW = w;
+                    content.sizeDelta = new Vector2(w, full);
+                    content.anchoredPosition = new Vector2(0f, opt.HeaderHeight + scroll);
+                    RectTransform p = win.parent as RectTransform;
+                    lastCanvas = p != null ? p.rect.size : Vector2.zero;
+                    UpdateBar(vis, max);
+                }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning("[" + win.name + "] window cap: " + e.Message); }
+                }
+            }
+
+            void OnEnable() { if (content != null) Apply(); }
+
+            void LateUpdate()
+            {
+                RectTransform p = win != null ? win.parent as RectTransform : null;
+                if (p == null) return;
+                if (p.rect.size != lastCanvas || Mathf.Abs(win.rect.width - lastW) > 0.1f)
+                {
+                    bool canvasChanged = p.rect.size != lastCanvas && lastCanvas.y > 0f;
+                    Apply();
+                    if (canvasChanged) ClampVertical(win);
+                }
+            }
+
+            public void OnScroll(UnityEngine.EventSystems.PointerEventData e)
+            {
+                float max = Mathf.Max(0f, full - win.rect.height);
+                if (max <= 0.5f) return;
+                scroll = Mathf.Clamp(scroll - e.scrollDelta.y * 40f, 0f, max);
+                Apply();
+                e.Use();
+            }
+
+            internal void SeekFraction(float t)
+            {
+                float max = Mathf.Max(0f, full - win.rect.height);
+                scroll = Mathf.Clamp01(t) * max;
+                Apply();
+            }
+
+            internal void ShowRange(float top, float bottom)
+            {
+                float vis = win.rect.height;
+                if (top < opt.HeaderHeight + scroll) scroll = top - opt.HeaderHeight - 4f;
+                else if (bottom > vis + scroll) scroll = bottom - vis + 4f;
+                Apply();
+            }
+
+            internal void BuildBar()
+            {
+                GameObject b = new GameObject(CapBarName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                bar = (RectTransform)b.transform;
+                bar.SetParent(win, false);
+                bar.anchorMin = new Vector2(1f, 1f);
+                bar.anchorMax = new Vector2(1f, 1f);
+                bar.pivot = new Vector2(1f, 1f);
+                b.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.10f);
+                GameObject hgo = new GameObject("Cap_Handle", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                handle = (RectTransform)hgo.transform;
+                handle.SetParent(bar, false);
+                handle.anchorMin = new Vector2(0f, 1f);
+                handle.anchorMax = new Vector2(0f, 1f);
+                handle.pivot = new Vector2(0f, 1f);
+                Image hi = hgo.GetComponent<Image>();
+                hi.color = new Color(0.78f, 0.82f, 0.9f, 0.55f);
+                hi.raycastTarget = false;
+                CapBar cb = b.AddComponent<CapBar>();
+                cb.cap = this;
+                bar.SetAsLastSibling();
+            }
+
+            void UpdateBar(float vis, float max)
+            {
+                if (bar == null) return;
+                bool show = max > 0.5f;
+                if (bar.gameObject.activeSelf != show) bar.gameObject.SetActive(show);
+                if (!show) return;
+                float trackTop = opt.HeaderHeight + 3f;
+                float trackH = Mathf.Max(20f, vis - trackTop - 6f);
+                bar.sizeDelta = new Vector2(BarW, trackH);
+                bar.anchoredPosition = new Vector2(-4f, -trackTop);
+                float viewH = vis - opt.HeaderHeight;
+                float ext = Mathf.Max(1f, full - opt.HeaderHeight);
+                float hh = Mathf.Clamp(trackH * viewH / ext, 24f, trackH);
+                float t = scroll / max;
+                handle.sizeDelta = new Vector2(BarW, hh);
+                handle.anchoredPosition = new Vector2(0f, -t * (trackH - hh));
+            }
+        }
+
+        internal sealed class CapBar : MonoBehaviour, UnityEngine.EventSystems.IPointerDownHandler,
+            UnityEngine.EventSystems.IBeginDragHandler, UnityEngine.EventSystems.IDragHandler
+        {
+            internal WindowCap cap;
+            public void OnPointerDown(UnityEngine.EventSystems.PointerEventData e) { Seek(e); }
+            public void OnBeginDrag(UnityEngine.EventSystems.PointerEventData e) { }
+            public void OnDrag(UnityEngine.EventSystems.PointerEventData e) { Seek(e); }
+            void Seek(UnityEngine.EventSystems.PointerEventData e)
+            {
+                try
+                {
+                    RectTransform tr = (RectTransform)transform;
+                    Vector2 lp;
+                    if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(tr, e.position, e.pressEventCamera, out lp)) return;
+                    float hh = cap.handle != null ? cap.handle.rect.height : 24f;
+                    float span = Mathf.Max(1f, tr.rect.height - hh);
+                    cap.SeekFraction((-lp.y - hh * 0.5f) / span);
+                }
+                catch (Exception) { }
+            }
+        }
+
+        // ------------------------------------------------------------------ tree title sections
+
+        /// <summary>
+        /// Which folds are open, remembered in a small text file ("id=1" lines) in the persistent data folder.
+        /// Used by <see cref="TitleTree"/>; plugins use it for their own fold-out lists too.
+        /// </summary>
+        public sealed class FoldMemory
+        {
+            readonly string path;
+            readonly Dictionary<string, bool> map = new Dictionary<string, bool>();
+            bool warned;
+
+            public FoldMemory(string fileName)
+            {
+                path = string.IsNullOrEmpty(fileName) ? "" : Path.Combine(Application.persistentDataPath, fileName);
+                try
+                {
+                    if (path.Length > 0 && File.Exists(path))
+                    {
+                        string[] lines = File.ReadAllLines(path);
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            int eq = lines[i].IndexOf('=');
+                            if (eq > 0) map[lines[i].Substring(0, eq).Trim()] = lines[i].Substring(eq + 1).Trim() == "1";
+                        }
+                    }
+                }
+                catch (Exception) { }
+            }
+
+            /// <summary>True when the fold is open; defaultOpen when it was never changed.</summary>
+            public bool Get(string id, bool defaultOpen)
+            {
+                bool v;
+                return map.TryGetValue(id, out v) ? v : defaultOpen;
+            }
+
+            /// <summary>Remembers the state and writes the file (temp file, then replace).</summary>
+            public void Set(string id, bool open)
+            {
+                map[id] = open;
+                if (path.Length == 0) return;
+                try
+                {
+                    StringBuilder sb = new StringBuilder();
+                    foreach (KeyValuePair<string, bool> kv in map) sb.Append(kv.Key).Append('=').Append(kv.Value ? "1" : "0").Append("\r\n");
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    string tmp = path + ".tmp";
+                    File.WriteAllText(tmp, sb.ToString());
+                    if (File.Exists(path)) File.Delete(path);
+                    File.Move(tmp, path);
+                }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning("[FoldMemory] could not write " + path + ": " + e.Message); }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Turns the rows of a window into fold-out sections: "[+] Title" / "[-] Title" headings, closed unless said otherwise,
+        /// the open ones remembered in a small file. Sections are cut out of the existing rows by where they sit: a section
+        /// owns every row from its first row down to the first row of the next section. Each section keeps its rows in a
+        /// box (Tree_Sec_id) that only moves up and down, so a row keeps its own coordinates and plugin code that places
+        /// rows inside a section needs no change. Call <see cref="Refresh"/> after rows appear, disappear or change height
+        /// (it also notices by itself a few times a second).
+        /// </summary>
+        public sealed class TitleTree
+        {
+            sealed class Sec
+            {
+                public string id, title, firstRow;
+                public bool open, openByDefault;
+                public RectTransform hdr, box;
+                public Text label;
+                public float origin, shown = -1f;
+            }
+
+            readonly RectTransform window;
+            readonly string tag;
+            readonly Font font;
+            readonly FoldMemory memory;
+            readonly List<Sec> secs = new List<Sec>();
+            readonly List<string> skip = new List<string>();
+            RectTransform frame;
+            bool built;
+            float topY = 60f;
+            const float Pad = 12f, HdrH = 24f, GapBody = 4f, GapSec = 6f;
+            /// <summary>Called after a heading was clicked: id, now open.</summary>
+            public Action<string, bool> Toggled { get; set; }
+
+            public TitleTree(RectTransform window, string logTag, string storeFileName, Font font)
+            {
+                this.window = window;
+                tag = logTag;
+                memory = new FoldMemory(storeFileName);
+                this.font = font;
+            }
+
+            /// <summary>Adds a section. firstRow is the name of its first row (found anywhere under the window); the next section starts where its own first row is.</summary>
+            public TitleTree Add(string id, string title, string firstRow, bool openByDefault)
+            {
+                Sec s = new Sec();
+                s.id = id; s.title = title; s.firstRow = firstRow; s.openByDefault = openByDefault;
+                secs.Add(s);
+                return this;
+            }
+
+            /// <summary>Rows (by name) that belong to no section and are left where they are, or hidden: old headings the sections replace.</summary>
+            public TitleTree Hide(params string[] names)
+            {
+                for (int i = 0; i < names.Length; i++) skip.Add(names[i]);
+                return this;
+            }
+
+            public bool IsBuilt { get { return built; } }
+
+            public RectTransform Header(string id) { Sec s = Find(id); return s != null ? s.hdr : null; }
+            public RectTransform Box(string id) { Sec s = Find(id); return s != null ? s.box : null; }
+            public bool IsOpen(string id) { Sec s = Find(id); return s != null && s.open; }
+
+            Sec Find(string id)
+            {
+                for (int i = 0; i < secs.Count; i++) if (secs[i].id == id) return secs[i];
+                return null;
+            }
+
+            public void SetTitle(string id, string title)
+            {
+                Sec s = Find(id);
+                if (s == null) return;
+                s.title = title;
+                UpdateText(s);
+            }
+
+            public void SetOpen(string id, bool open)
+            {
+                Sec s = Find(id);
+                if (s == null || s.open == open) return;
+                s.open = open;
+                UpdateText(s);
+                memory.Set(s.id, open);
+                Layout();
+            }
+
+            static float TopOf(RectTransform r) { return -r.anchoredPosition.y - (1f - r.pivot.y) * r.sizeDelta.y; }
+
+            public bool Build()
+            {
+                try
+                {
+                    if (built) return true;
+                    if (window == null || secs.Count == 0) return false;
+                    frame = ContentRoot(window);
+                    WindowCap cap = window.GetComponent<WindowCap>();
+                    topY = cap != null ? cap.opt.HeaderHeight : 60f;
+                    float w = frame.rect.width;
+
+                    List<RectTransform> rows = new List<RectTransform>();
+                    for (int i = 0; i < frame.childCount; i++)
+                    {
+                        RectTransform c = frame.GetChild(i) as RectTransform;
+                        if (c == null) continue;
+                        if (cap == null && StaysOnWindow(window, c, new CapOptions())) continue;
+                        if (c.name.StartsWith("Tree_")) continue;
+                        if (skip.Contains(c.name) && cap == null && (c.name == "Title" || c.name == "Label_Status")) continue;
+                        rows.Add(c);
+                    }
+                    // hidden rows leave the list for good (old headings the sections replace)
+                    for (int i = rows.Count - 1; i >= 0; i--)
+                        if (skip.Contains(rows[i].name) && rows[i].name != "Title" && rows[i].name != "Label_Status")
+                        {
+                            rows[i].gameObject.SetActive(false);
+                            rows.RemoveAt(i);
+                        }
+                    for (int i = 0; i < rows.Count; i++) NormalizeTopLeft(rows[i], frame);
+
+                    // where every section starts
+                    float[] bound = new float[secs.Count];
+                    float last = float.MinValue;
+                    for (int s = 0; s < secs.Count; s++)
+                    {
+                        RectTransform first = null;
+                        for (int i = 0; i < rows.Count && first == null; i++) if (rows[i].name == secs[s].firstRow) first = rows[i];
+                        if (first == null)
+                        {
+                            Transform deep = FindDeep(frame, secs[s].firstRow);
+                            first = deep as RectTransform;
+                        }
+                        if (first == null) { Debug.LogWarning(tag + "title sections: first row '" + secs[s].firstRow + "' of '" + secs[s].id + "' not found, nothing changed"); return false; }
+                        bound[s] = s == 0 ? float.MinValue : TopOf(first) - 3f;
+                        if (s > 0 && bound[s] <= last) { Debug.LogWarning(tag + "title sections: '" + secs[s].id + "' does not start below the one before, nothing changed"); return false; }
+                        last = bound[s];
+                    }
+
+                    // read the remembered state
+                    for (int s = 0; s < secs.Count; s++) secs[s].open = memory.Get(secs[s].id, secs[s].openByDefault);
+
+                    // boxes and headings
+                    for (int s = 0; s < secs.Count; s++)
+                    {
+                        Sec sec = secs[s];
+                        GameObject bgo = new GameObject("Tree_Sec_" + sec.id, typeof(RectTransform));
+                        sec.box = (RectTransform)bgo.transform;
+                        sec.box.SetParent(frame, false);
+                        sec.box.anchorMin = new Vector2(0f, 1f);
+                        sec.box.anchorMax = new Vector2(0f, 1f);
+                        sec.box.pivot = new Vector2(0f, 1f);
+                        sec.box.sizeDelta = new Vector2(w, 0f);
+                        sec.box.anchoredPosition = Vector2.zero;
+                        sec.hdr = MakeHeader(sec, w);
+                    }
+                    List<RectTransform>[] own = new List<RectTransform>[secs.Count];
+                    for (int s = 0; s < secs.Count; s++) own[s] = new List<RectTransform>();
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        float top = TopOf(rows[i]);
+                        int at = 0;
+                        for (int s = 0; s < secs.Count; s++) if (top >= bound[s]) at = s;
+                        own[at].Add(rows[i]);
+                    }
+                    for (int s = 0; s < secs.Count; s++)
+                    {
+                        float origin = float.MaxValue, anyOrigin = float.MaxValue;
+                        for (int i = 0; i < own[s].Count; i++)
+                        {
+                            float t = TopOf(own[s][i]);
+                            anyOrigin = Mathf.Min(anyOrigin, t);
+                            if (own[s][i].gameObject.activeSelf) origin = Mathf.Min(origin, t);
+                        }
+                        if (origin == float.MaxValue) origin = anyOrigin;
+                        if (origin == float.MaxValue) origin = 0f;
+                        secs[s].origin = origin;
+                        for (int i = 0; i < own[s].Count; i++) own[s][i].SetParent(secs[s].box, false);
+                    }
+
+                    TreeRunner run = window.gameObject.GetComponent<TreeRunner>();
+                    if (run == null) run = window.gameObject.AddComponent<TreeRunner>();
+                    run.tree = this;
+                    built = true;
+                    Layout();
+                    string openList = "";
+                    for (int s = 0; s < secs.Count; s++) if (secs[s].open) openList += (openList.Length > 0 ? ", " : "") + secs[s].id;
+                    Debug.Log(tag + "title sections: " + secs.Count + " (open: " + (openList.Length > 0 ? openList : "none") + ")");
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning(tag + "title sections failed: " + e);
+                    return false;
+                }
+            }
+
+            RectTransform MakeHeader(Sec sec, float w)
+            {
+                GameObject go = new GameObject("Tree_Hdr_" + sec.id, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                RectTransform r = (RectTransform)go.transform;
+                r.SetParent(frame, false);
+                r.anchorMin = new Vector2(0f, 1f);
+                r.anchorMax = new Vector2(0f, 1f);
+                r.pivot = new Vector2(0f, 1f);
+                r.sizeDelta = new Vector2(w - 2f * Pad, HdrH);
+                Image img = go.GetComponent<Image>();
+                img.color = new Color(1f, 1f, 1f, 0.09f);
+                Button b = go.AddComponent<Button>();
+                b.targetGraphic = img;
+                ColorBlock cb = b.colors;
+                cb.highlightedColor = new Color(1.4f, 1.4f, 1.4f, 1f);
+                cb.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
+                b.colors = cb;
+                Text t = MakeText(go.transform, "", font, 13, FontStyle.Bold);
+                t.alignment = TextAnchor.MiddleLeft;
+                t.color = Color.white;
+                t.horizontalOverflow = HorizontalWrapMode.Wrap;
+                t.verticalOverflow = VerticalWrapMode.Truncate;
+                t.rectTransform.offsetMin = new Vector2(8f, 0f);
+                t.rectTransform.offsetMax = new Vector2(-24f, 0f);
+                sec.label = t;
+                Sec captured = sec;
+                b.onClick.AddListener(delegate { Click(captured); });
+                UpdateText(sec);
+                return r;
+            }
+
+            void UpdateText(Sec s)
+            {
+                if (s.label != null) s.label.text = (s.open ? "[-] " : "[+] ") + s.title;
+            }
+
+            void Click(Sec s)
+            {
+                try
+                {
+                    s.open = !s.open;
+                    UpdateText(s);
+                    memory.Set(s.id, s.open);
+                    Layout();
+                    if (s.open)
+                    {
+                        float top = -s.hdr.anchoredPosition.y;
+                        ScrollIntoView(window, top, top + HdrH + GapBody + Mathf.Min(Measure(s), 160f));
+                    }
+                    if (Toggled != null) Toggled(s.id, s.open);
+                }
+                catch (Exception e) { Debug.LogWarning(tag + "section click: " + e.Message); }
+            }
+
+            // height of what a section shows when open: the lowest active row under its box, from the section's top
+            float Measure(Sec s)
+            {
+                float bottom = s.origin;
+                for (int i = 0; i < s.box.childCount; i++)
+                {
+                    RectTransform r = s.box.GetChild(i) as RectTransform;
+                    if (r == null || !r.gameObject.activeSelf) continue;
+                    float b = TopOf(r) + r.sizeDelta.y;
+                    if (b > bottom) bottom = b;
+                }
+                return bottom - s.origin;
+            }
+
+            /// <summary>Lays the headings and the open boxes out again from the top and sets the full height of the window.</summary>
+            public void Layout()
+            {
+                if (!built) return;
+                float cursor = topY + 2f;
+                float w = frame.rect.width;
+                for (int s = 0; s < secs.Count; s++)
+                {
+                    Sec sec = secs[s];
+                    sec.hdr.sizeDelta = new Vector2(w - 2f * Pad, HdrH);
+                    sec.hdr.anchoredPosition = new Vector2(Pad, -cursor);
+                    cursor += HdrH;
+                    if (sec.box.gameObject.activeSelf != sec.open) sec.box.gameObject.SetActive(sec.open);
+                    float body = 0f;
+                    if (sec.open)
+                    {
+                        cursor += GapBody;
+                        sec.box.anchoredPosition = new Vector2(0f, -(cursor - sec.origin));
+                        body = Measure(sec);
+                        cursor += body;
+                    }
+                    sec.shown = sec.open ? body : -1f;
+                    cursor += GapSec;
+                }
+                SetContentHeight(window, cursor + 6f);
+            }
+
+            /// <summary>Lays out again when a section changed height (cheap).</summary>
+            public void Refresh()
+            {
+                if (!built) return;
+                bool changed = false;
+                for (int s = 0; s < secs.Count; s++)
+                {
+                    if (!secs[s].open) continue;
+                    if (Mathf.Abs(Measure(secs[s]) - secs[s].shown) > 0.4f) { changed = true; break; }
+                }
+                if (changed) Layout();
+            }
+        }
+
+        // Anchors a row to the top-left of the frame and keeps it where it is.
+        static void NormalizeTopLeft(RectTransform rt, RectTransform frame)
+        {
+            if (rt.anchorMin == new Vector2(0f, 1f) && rt.anchorMax == new Vector2(0f, 1f)) return;
+            Vector3[] c = new Vector3[4];
+            rt.GetWorldCorners(c);
+            Vector3 bl = frame.InverseTransformPoint(c[0]), tr = frame.InverseTransformPoint(c[2]);
+            Rect fr = frame.rect;
+            float left = bl.x - fr.xMin, top = fr.yMax - tr.y;
+            float wd = tr.x - bl.x, ht = tr.y - bl.y;
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(wd, ht);
+            rt.anchoredPosition = new Vector2(left + rt.pivot.x * wd, -(top + (1f - rt.pivot.y) * ht));
+        }
+
+        internal sealed class TreeRunner : MonoBehaviour
+        {
+            internal TitleTree tree;
+            float next;
+            bool warned;
+            void LateUpdate()
+            {
+                if (tree == null || Time.unscaledTime < next) return;
+                next = Time.unscaledTime + 0.25f;
+                try { tree.Refresh(); }
+                catch (Exception e) { if (!warned) { warned = true; Debug.LogWarning("[TitleTree] " + e.Message); } }
+            }
+        }
+
+        // ------------------------------------------------------------------ help chips
+
+        /// <summary>
+        /// The "?" chips and their bubble for one window or side panel (put on its root). A chip is a 13 by 13 dark blue
+        /// button inside the control, top-right (left of the track for a slider); a click opens a bubble with the text,
+        /// the same chip closes it again, and it closes by itself 5 seconds after the pointer left it. Texts are looked up
+        /// by the control's GameObject name. <see cref="Report"/> logs "no explanation: ..." for controls without one.
+        /// </summary>
+        public sealed class HelpChips : MonoBehaviour
+        {
+            RectTransform root;
+            string logTag = "";
+            Font font;
+            Dictionary<string, string> tips = new Dictionary<string, string>();
+            readonly HashSet<string> used = new HashSet<string>();
+            readonly List<string> without = new List<string>();
+            RectTransform bubble;
+            HoverFlag hover;
+            Text bubbleText;
+            RectTransform bubbleChip, bubbleFor;
+            string bubbleKey = "";
+            Vector3 chipWas;
+            float leftAt = -1f;
+            bool warned;
+            /// <summary>Controls found by the last <see cref="AddAll"/> (hidden ones and lists rows left out).</summary>
+            public int Controls;
+            /// <summary>How many of them have a chip.</summary>
+            public int WithChip;
+            /// <summary>Names of controls that have no chip (no tip written).</summary>
+            public List<string> Without { get { return without; } }
+            /// <summary>Names to leave out of the count (exact), besides the chrome's own buttons.</summary>
+            public readonly List<string> Ignore = new List<string>();
+
+            public static HelpChips Attach(RectTransform root, string logTag, Font font, Dictionary<string, string> tips)
+            {
+                HelpChips h = root.GetComponent<HelpChips>();
+                if (h == null) h = root.gameObject.AddComponent<HelpChips>();
+                h.root = root;
+                h.logTag = logTag;
+                h.font = font;
+                h.tips = tips != null ? tips : new Dictionary<string, string>();
+                return h;
+            }
+
+            static bool IsChromeButton(string n)
+            {
+                return n == CloseXName || n == UpdateName || n == "Chip" || n == "Help_Close" || n.StartsWith("Cap_");
+            }
+
+            /// <summary>Gives every control under the root that has a tip a chip. Call again after controls were added; it never adds a second chip.</summary>
+            public int AddAll()
+            {
+                Controls = 0; WithChip = 0; without.Clear(); used.Clear();
+                int added = 0;
+                Selectable[] all = root.GetComponentsInChildren<Selectable>(true);
+                for (int i = 0; i < all.Length; i++)
+                {
+                    Selectable s = all[i];
+                    if (s is Scrollbar) continue;
+                    string n = s.gameObject.name;
+                    if (IsChromeButton(n) || Ignore.Contains(n)) continue;
+                    if (s.transform.IsChildOf(root) == false) continue;
+                    Dropdown owner = s.GetComponentInParent<Dropdown>(true);
+                    if (owner != null && owner.gameObject != s.gameObject) continue;
+                    if (s.GetComponentInParent<ScrollRect>(true) != null) continue;
+                    if (HasChipAbove(s.transform)) continue;
+                    if (!s.gameObject.activeSelf) continue;
+                    Controls++;
+                    string text;
+                    bool has = ChipOf(s.transform) != null;
+                    if (!has && tips.TryGetValue(n, out text) && !string.IsNullOrEmpty(text)) { Add((RectTransform)s.transform, n); has = true; added++; }
+                    if (has) { WithChip++; used.Add(n); }
+                    else without.Add(n);
+                }
+                return added;
+            }
+
+            static bool HasChipAbove(Transform t)
+            {
+                for (Transform p = t.parent; p != null; p = p.parent)
+                    if (p.name == "Chip") return true;
+                return false;
+            }
+
+            static Transform ChipOf(Transform control)
+            {
+                for (int i = 0; i < control.childCount; i++)
+                    if (control.GetChild(i).name == "Chip") return control.GetChild(i);
+                return null;
+            }
+
+            /// <summary>Adds one chip to a control, with the text under this key (also used by Report).</summary>
+            public RectTransform Add(RectTransform control, string key)
+            {
+                try
+                {
+                    if (control == null) return null;
+                    Transform have = ChipOf(control);
+                    if (have != null) return (RectTransform)have;
+                    GameObject go = new GameObject("Chip", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+                    RectTransform rt = (RectTransform)go.transform;
+                    rt.SetParent(control, false);
+                    rt.sizeDelta = new Vector2(13f, 13f);
+                    Image img = go.GetComponent<Image>();
+                    img.color = new Color(0.22f, 0.30f, 0.55f, 0.95f);
+                    Button b = go.GetComponent<Button>();
+                    b.targetGraphic = img;
+                    ColorBlock cb = b.colors;
+                    cb.highlightedColor = new Color(1.3f, 1.3f, 1.5f, 1f);
+                    cb.pressedColor = new Color(0.8f, 0.8f, 1f, 1f);
+                    b.colors = cb;
+                    Text t = MakeText(go.transform, "?", font, 10, FontStyle.Bold);
+                    t.color = Color.white;
+                    Slider sl = control.GetComponent<Slider>();
+                    Dropdown dd = control.GetComponent<Dropdown>();
+                    if (sl != null)
+                    {
+                        rt.anchorMin = new Vector2(0f, 1f); rt.anchorMax = new Vector2(0f, 1f); rt.pivot = new Vector2(1f, 1f);
+                        rt.anchoredPosition = new Vector2(-5f, -1f);
+                        FitSliderLabel(control);
+                    }
+                    else
+                    {
+                        rt.anchorMin = new Vector2(1f, 1f); rt.anchorMax = new Vector2(1f, 1f); rt.pivot = new Vector2(1f, 1f);
+                        bool hdr = control.name.StartsWith("Tree_Hdr_");
+                        rt.anchoredPosition = new Vector2(hdr ? -6f : (dd != null ? -26f : -2f), hdr ? -(control.rect.height - 13f) * 0.5f : -2f);
+                        FitCaption(control, dd != null ? 42f : 17f);
+                    }
+                    string k = key;
+                    RectTransform ctl = control;
+                    b.onClick.AddListener(delegate { Show(k, rt, ctl); });
+                    rt.SetAsLastSibling();
+                    used.Add(key);
+                    return rt;
+                }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning(logTag + "help chip: " + e.Message); }
+                    return null;
+                }
+            }
+
+            // The caption of a button, box, dropdown or input keeps clear of the chip: narrower, a smaller font if it must
+            // (one line, never wrapped).
+            static void FitCaption(RectTransform control, float right)
+            {
+                Text[] texts = control.GetComponentsInChildren<Text>(true);
+                for (int i = 0; i < texts.Length; i++)
+                {
+                    Text t = texts[i];
+                    if (t.name == "?" || HasChipAbove(t.transform) || t.name == "Placeholder") continue;
+                    RectTransform tr = t.rectTransform;
+                    if (!(tr.anchorMin.x == 0f && tr.anchorMax.x == 1f)) continue;
+                    if (-tr.offsetMax.x < right) tr.offsetMax = new Vector2(-right, tr.offsetMax.y);
+                    if (t.resizeTextForBestFit) continue;
+                    t.horizontalOverflow = HorizontalWrapMode.Overflow;
+                    float avail = tr.rect.width - 2f;
+                    if (avail < 10f) continue;
+                    int size = t.fontSize;
+                    while (size > 8 && t.preferredWidth > avail)
+                    {
+                        size--;
+                        t.fontSize = size;
+                    }
+                }
+            }
+
+            // The label left of a slider ends before the chip: narrower, wraps or shrinks.
+            static void FitSliderLabel(RectTransform slider)
+            {
+                RectTransform parent = slider.parent as RectTransform;
+                if (parent == null) return;
+                float sTop = TopOf(slider), sBottom = sTop + slider.sizeDelta.y;
+                float sLeft = slider.anchoredPosition.x - slider.pivot.x * slider.sizeDelta.x;
+                for (int i = 0; i < parent.childCount; i++)
+                {
+                    RectTransform r = parent.GetChild(i) as RectTransform;
+                    Text t = r != null ? r.GetComponent<Text>() : null;
+                    if (t == null || r.name.StartsWith("Value_") || r == slider) continue;
+                    float lLeft = r.anchoredPosition.x - r.pivot.x * r.sizeDelta.x;
+                    float lTop = TopOf(r), lBottom = lTop + r.sizeDelta.y;
+                    if (lLeft >= sLeft || lBottom < sTop || lTop > sBottom) continue;
+                    float lRight = lLeft + r.sizeDelta.x;
+                    if (lRight < sLeft - 40f) continue;
+                    float want = sLeft - 22f - lLeft;
+                    if (want < 24f || r.sizeDelta.x <= want) continue;
+                    r.sizeDelta = new Vector2(want, r.sizeDelta.y);
+                    int max = t.resizeTextForBestFit ? t.resizeTextMaxSize : t.fontSize;
+                    t.horizontalOverflow = HorizontalWrapMode.Wrap;
+                    t.verticalOverflow = VerticalWrapMode.Truncate;
+                    t.resizeTextForBestFit = true;
+                    t.resizeTextMaxSize = max;
+                    t.resizeTextMinSize = 8;
+                }
+            }
+
+            static float TopOf(RectTransform r) { return -r.anchoredPosition.y - (1f - r.pivot.y) * r.sizeDelta.y; }
+
+            // ----- the bubble
+
+            void MakeBubble()
+            {
+                GameObject go = new GameObject("Help_Bubble", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                bubble = (RectTransform)go.transform;
+                bubble.SetParent(root, false);
+                bubble.anchorMin = new Vector2(0f, 1f); bubble.anchorMax = new Vector2(0f, 1f); bubble.pivot = new Vector2(0f, 1f);
+                go.GetComponent<Image>().color = new Color(0.07f, 0.08f, 0.13f, 0.98f);
+                hover = go.AddComponent<HoverFlag>();
+                bubbleText = MakeText(bubble, "", font, 12, FontStyle.Normal);
+                bubbleText.alignment = TextAnchor.UpperLeft;
+                bubbleText.color = new Color(0.92f, 0.95f, 1f, 1f);
+                bubbleText.horizontalOverflow = HorizontalWrapMode.Wrap;
+                bubbleText.verticalOverflow = VerticalWrapMode.Overflow;
+                bubbleText.rectTransform.anchorMin = new Vector2(0f, 1f); bubbleText.rectTransform.anchorMax = new Vector2(0f, 1f);
+                bubbleText.rectTransform.pivot = new Vector2(0f, 1f);
+                bubbleText.rectTransform.anchoredPosition = new Vector2(8f, -6f);
+                GameObject x = new GameObject("Help_Close", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+                RectTransform xr = (RectTransform)x.transform;
+                xr.SetParent(bubble, false);
+                xr.anchorMin = new Vector2(1f, 1f); xr.anchorMax = new Vector2(1f, 1f); xr.pivot = new Vector2(1f, 1f);
+                xr.sizeDelta = new Vector2(16f, 16f);
+                xr.anchoredPosition = new Vector2(-3f, -3f);
+                Image xi = x.GetComponent<Image>();
+                xi.color = new Color(0.45f, 0.18f, 0.18f, 1f);
+                Button xb = x.GetComponent<Button>();
+                xb.targetGraphic = xi;
+                xb.onClick.AddListener(delegate { Close(); });
+                Text xt = MakeText(xr, "x", font, 11, FontStyle.Bold);
+                xt.color = Color.white;
+                bubble.gameObject.SetActive(false);
+            }
+
+            public void Close()
+            {
+                if (bubble != null) bubble.gameObject.SetActive(false);
+                bubbleKey = "";
+                bubbleChip = null;
+            }
+
+            void Show(string key, RectTransform chip, RectTransform control)
+            {
+                try
+                {
+                    if (bubble == null) MakeBubble();
+                    if (bubble.gameObject.activeSelf && bubbleKey == key && bubbleChip == chip) { Close(); return; }
+                    string txt;
+                    if (!tips.TryGetValue(key, out txt)) txt = "No explanation written yet for " + key + ".";
+                    bubbleKey = key;
+                    bubbleChip = chip;
+                    bubbleFor = control;
+                    bubbleText.text = txt;
+                    const float bw = 320f;
+                    RectTransform tr = bubbleText.rectTransform;
+                    tr.sizeDelta = new Vector2(bw - 36f, 20f);
+                    float th = 0f;
+                    try { th = bubbleText.preferredHeight; } catch (Exception) { th = 0f; }
+                    if (th < 14f) th = Mathf.Ceil(txt.Length / 46f) * 15f;
+                    tr.sizeDelta = new Vector2(bw - 36f, th);
+                    float bh = th + 14f;
+                    bubble.sizeDelta = new Vector2(bw, bh);
+
+                    Vector3[] cc = new Vector3[4];
+                    control.GetWorldCorners(cc);
+                    Vector3 a = root.InverseTransformPoint(cc[0]), b = root.InverseTransformPoint(cc[2]);
+                    Vector3 cp = root.InverseTransformPoint(chip.position);
+                    Rect rr = root.rect;
+                    float ctlTop = rr.yMax - b.y, ctlBottom = rr.yMax - a.y, chipX = cp.x - rr.xMin;
+                    if (control.GetComponent<Slider>() != null) { ctlTop -= 7f; ctlBottom += 7f; }   // the row it sits in
+                    float bx = Mathf.Clamp(chipX - bw + 20f, 4f, Mathf.Max(4f, rr.width - bw - 4f));
+                    // below the control it explains, so neither it nor the heading above is covered
+                    float by = ctlBottom + 4f;
+                    if (by + bh > rr.height - 4f)
+                    {
+                        by = ctlTop - bh - 4f;
+                        if (by < 4f) by = Mathf.Max(4f, rr.height - bh - 4f);
+                    }
+                    bubble.anchoredPosition = new Vector2(bx, -by);
+                    bubble.gameObject.SetActive(true);
+                    bubble.SetAsLastSibling();
+                    KeepOnScreen(bubble);
+                    chipWas = chip.position;
+                    leftAt = Time.unscaledTime;
+                }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning(logTag + "help bubble: " + e.Message); }
+                }
+            }
+
+            // Moves the bubble back inside the canvas when the window sits at an edge.
+            static void KeepOnScreen(RectTransform bubble)
+            {
+                Canvas cv = bubble.GetComponentInParent<Canvas>();
+                if (cv == null) return;
+                RectTransform crt = cv.rootCanvas.transform as RectTransform;
+                if (crt == null) return;
+                Vector3[] c = new Vector3[4];
+                bubble.GetWorldCorners(c);
+                Vector3 bl = crt.InverseTransformPoint(c[0]), tr = crt.InverseTransformPoint(c[2]);
+                Rect cr = crt.rect;
+                float dx = 0f, dy = 0f;
+                if (tr.x > cr.xMax - 4f) dx = cr.xMax - 4f - tr.x;
+                if (bl.x + dx < cr.xMin + 4f) dx = cr.xMin + 4f - bl.x;
+                if (tr.y > cr.yMax - 4f) dy = cr.yMax - 4f - tr.y;
+                if (bl.y + dy < cr.yMin + 4f) dy = cr.yMin + 4f - bl.y;
+                if (dx != 0f || dy != 0f) bubble.anchoredPosition += new Vector2(dx, dy);
+            }
+
+            void Update()
+            {
+                try
+                {
+                    if (bubble == null || !bubble.gameObject.activeSelf) return;
+                    // the control scrolled or folded away: the bubble goes with it
+                    if (bubbleChip == null || !bubbleChip.gameObject.activeInHierarchy || (bubbleChip.position - chipWas).sqrMagnitude > 1f) { Close(); return; }
+                    bool inside = hover != null && hover.inside;
+                    if (inside) leftAt = -1f;
+                    else if (leftAt < 0f) leftAt = Time.unscaledTime;
+                    else if (Time.unscaledTime - leftAt > 5f) Close();
+                }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning(logTag + "help bubble: " + e.Message); }
+                }
+            }
+
+            /// <summary>Logs "no explanation: ..." (controls without a chip) and "tip keys with no control: ...".</summary>
+            public void Report()
+            {
+                Debug.Log(logTag + "no explanation: " + (without.Count == 0 ? "(none)" : string.Join(", ", without.ToArray())));
+                Debug.Log(logTag + "help chips: " + WithChip + " of " + Controls + " controls");
+            }
+
+            /// <summary>True when a chip with this tip key was made here.</summary>
+            public bool Has(string key) { return used.Contains(key); }
+        }
+
+        /// <summary>Logs "tip keys with no control: ..." for texts none of the given roots used (call once after every root was set up). madeLater: keys whose controls are built later (rows of a list).</summary>
+        public static void LogUnusedTips(string logTag, Dictionary<string, string> tips, List<HelpChips> roots, string[] madeLater)
+        {
+            List<string> unused = new List<string>();
+            foreach (KeyValuePair<string, string> kv in tips)
+            {
+                if (madeLater != null && Array.IndexOf(madeLater, kv.Key) >= 0) continue;
+                bool any = false;
+                for (int i = 0; i < roots.Count && !any; i++) any = roots[i].Has(kv.Key);
+                if (!any) unused.Add(kv.Key);
+            }
+            Debug.Log(logTag + "tip keys with no control: " + (unused.Count == 0 ? "(none)" : string.Join(", ", unused.ToArray())));
+        }
+
+        /// <summary>
+        /// For a plain popup or panel with a fixed size: makes it at most fullHeight, but never taller than the canvas minus
+        /// margin. The top stays where it is. Call it each time the popup opens.
+        /// </summary>
+        public static void FitToCanvas(RectTransform panel, float fullHeight, float margin)
+        {
+            RectTransform p = panel.parent as RectTransform;
+            float h = fullHeight;
+            if (p != null && p.rect.height > 50f) h = Mathf.Min(fullHeight, Mathf.Max(160f, p.rect.height - margin));
+            ResizeKeepTop(panel, h, true);
+        }
+
+        internal sealed class HoverFlag : MonoBehaviour, UnityEngine.EventSystems.IPointerEnterHandler, UnityEngine.EventSystems.IPointerExitHandler
+        {
+            internal bool inside;
+            public void OnPointerEnter(UnityEngine.EventSystems.PointerEventData e) { inside = true; }
+            public void OnPointerExit(UnityEngine.EventSystems.PointerEventData e) { inside = false; }
+            void OnDisable() { inside = false; }
+        }
+
+        // ------------------------------------------------------------------ side panels
+
+        /// <summary>
+        /// Makes a side panel of a window: a child that sits beside the window on whichever side has room on the canvas
+        /// (right first), as tall as the window (at least minHeight, never past the canvas minus a margin) and inside the
+        /// canvas. Build its contents with anchors that stretch (see <see cref="Stretch"/>) so they follow the height.
+        /// It is hidden until the plugin shows it; EnsureCloseX on it does not attach a window placer.
+        /// </summary>
+        public static RectTransform SidePanel(RectTransform window, string name, float width, float minHeight)
+        {
+            GameObject go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            RectTransform rt = (RectTransform)go.transform;
+            rt.SetParent(window, false);
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(width, Mathf.Max(minHeight, window.rect.height));
+            rt.anchoredPosition = new Vector2(window.rect.width + 8f, 0f);
+            Image img = go.GetComponent<Image>();
+            Image wimg = window.GetComponent<Image>();
+            if (wimg != null) { img.sprite = wimg.sprite; img.type = wimg.type; img.color = wimg.color; }
+            else img.color = new Color(0.13f, 0.13f, 0.15f, 0.96f);
+            SidePanelFollower f = go.AddComponent<SidePanelFollower>();
+            f.window = window;
+            f.minHeight = minHeight;
+            return rt;
+        }
+
+        /// <summary>Anchors a child so it stretches with its parent: distances in pixels from each edge.</summary>
+        public static void Stretch(RectTransform rt, float left, float top, float right, float bottom)
+        {
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.pivot = new Vector2(0f, 1f);
+            rt.offsetMin = new Vector2(left, bottom);
+            rt.offsetMax = new Vector2(-right, -top);
+        }
+
+        internal sealed class SidePanelFollower : MonoBehaviour
+        {
+            internal RectTransform window;
+            internal float minHeight = 300f;
+            const float Gap = 8f, Margin = 12f;
+
+            void OnEnable() { Place(); }
+            void LateUpdate() { Place(); }
+
+            void Place()
+            {
+                if (window == null) return;
+                RectTransform self = (RectTransform)transform;
+                RectTransform canvas = window.parent as RectTransform;
+                if (canvas == null || canvas.rect.height < 50f) return;
+                Rect cr = canvas.rect;
+                float w = self.rect.width;
+                float wh = window.rect.height, ww = window.rect.width;
+                // the window in canvas space
+                float wLeft = window.localPosition.x - window.pivot.x * ww;
+                float wRight = wLeft + ww;
+                float wTop = window.localPosition.y + (1f - window.pivot.y) * wh;
+                float maxH = Mathf.Max(200f, cr.height - 2f * Margin);
+                float h = Mathf.Min(maxH, Mathf.Max(minHeight, wh));
+                bool right = cr.xMax - Margin - wRight - Gap >= w;
+                bool left = wLeft - Gap - (cr.xMin + Margin) >= w;
+                float x;
+                if (right) x = wRight + Gap;
+                else if (left) x = wLeft - Gap - w;
+                else
+                {
+                    float roomR = cr.xMax - wRight, roomL = wLeft - cr.xMin;
+                    x = roomR >= roomL ? wRight + Gap : wLeft - Gap - w;
+                    x = Mathf.Clamp(x, cr.xMin + Margin, Mathf.Max(cr.xMin + Margin, cr.xMax - Margin - w));
+                }
+                float top = Mathf.Min(wTop, cr.yMax - Margin);
+                if (top - h < cr.yMin + Margin) top = cr.yMin + Margin + h;
+                top = Mathf.Min(top, cr.yMax - Margin);
+                if (Mathf.Abs(self.rect.height - h) > 0.01f) self.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, h);
+                // back into the window's own space (its top-left is the anchor)
+                self.anchoredPosition = new Vector2(x - wLeft, top - wTop);
             }
         }
 
@@ -2342,6 +3602,9 @@ exit 0
                 if (parent == null) return;
                 // a popup that lives inside another of our windows keeps its own place
                 if (parent.Find(PluginChrome.CloseXName) != null) return;
+                // a side panel made with PluginChrome.SidePanel (or any panel inside a capped window) follows its window
+                if (window.GetComponent<PluginChrome.SidePanelFollower>() != null) return;
+                if (parent.GetComponent<WindowPlacer>() != null || parent.GetComponent<PluginChrome.WindowCap>() != null) return;
                 WindowPlacer p = window.GetComponent<WindowPlacer>();
                 if (p != null) return;
                 p = window.gameObject.AddComponent<WindowPlacer>();
