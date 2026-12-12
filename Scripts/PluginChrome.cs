@@ -2667,6 +2667,7 @@ namespace WarudoImporter
                     bubble.gameObject.SetActive(true);
                     bubble.SetAsLastSibling();
                     KeepOnScreen(bubble);
+                    CloseOtherBubbles(bubble);
                     chipWas = chip.position;
                     leftAt = Time.unscaledTime;
                 }
@@ -2849,6 +2850,44 @@ namespace WarudoImporter
             f.minHeight = minHeight;
         }
 
+        // The parent the plugin windows live in: the parent of the highest ancestor that carries a shared X (VNyan keeps the
+        // windows in a layer of their own under the canvas), else the canvas itself.
+        internal static RectTransform WindowLayer(Transform from, RectTransform crt)
+        {
+            RectTransform layer = crt;
+            for (Transform up = from; up != null && up != crt; up = up.parent)
+                if (up.Find(CloseXName) != null && up.parent as RectTransform != null) layer = (RectTransform)up.parent;
+            return layer;
+        }
+
+        /// <summary>
+        /// Opening a "?" bubble closes every other open one in the same window layer, whichever plugin made it (they all carry
+        /// the name Help_Bubble or TipBubble). Call it right after a bubble was shown; pass the bubble that stays.
+        /// </summary>
+        public static void CloseOtherBubbles(Transform keep)
+        {
+            try
+            {
+                if (keep == null) return;
+                Canvas cv = keep.GetComponentInParent<Canvas>();
+                RectTransform crt = cv != null ? cv.rootCanvas.transform as RectTransform : null;
+                if (crt == null) return;
+                RectTransform layer = WindowLayer(keep, crt);
+                Transform[] all = layer.GetComponentsInChildren<Transform>(false);
+                for (int i = 0; i < all.Length; i++)
+                {
+                    Transform t = all[i];
+                    if (t == keep || (t.name != "Help_Bubble" && t.name != "TipBubble")) continue;
+                    t.gameObject.SetActive(false);
+                }
+            }
+            catch (Exception e)
+            {
+                if (!closeBubblesWarned) { closeBubblesWarned = true; Debug.LogWarning("[PluginChrome] closing other bubbles failed: " + e.Message); }
+            }
+        }
+        static bool closeBubblesWarned;
+
         // The window or side panel a control sits in: the nearest side panel above it, else the window (the child of the
         // canvas), else the given fallback. "?" bubbles open beside this rectangle.
         internal static RectTransform BubbleHost(RectTransform control, RectTransform fallback)
@@ -2925,9 +2964,7 @@ namespace WarudoImporter
                     List<Rect> others = new List<Rect>();
                     // The plugin windows are siblings under one parent (VNyan puts them in a layer of its own, not
                     // directly under the canvas): the parent of the highest ancestor of the root that has a shared X.
-                    RectTransform layer = crt;
-                    for (Transform up = root; up != null && up != crt; up = up.parent)
-                        if (up.Find(CloseXName) != null && up.parent as RectTransform != null) layer = (RectTransform)up.parent;
+                    RectTransform layer = WindowLayer(root, crt);
                     for (int i = 0; i < layer.childCount; i++)
                     {
                         RectTransform c = layer.GetChild(i) as RectTransform;
