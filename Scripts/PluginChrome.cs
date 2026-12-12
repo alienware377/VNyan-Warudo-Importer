@@ -2942,7 +2942,8 @@ namespace WarudoImporter
         }
         static bool topWarned;
 
-        // Closes the bubble it sits on when its chip is hidden (the window or panel closed), or moved away.
+        // Closes the bubble it sits on when its chip is hidden (the window or panel closed), or moved away; keeps it the last child
+        // of the window layer while it is open.
         internal sealed class BubbleOwner : MonoBehaviour
         {
             Transform chip;
@@ -2957,6 +2958,21 @@ namespace WarudoImporter
                 {
                     if (chip == null || !chip.gameObject.activeInHierarchy || (chip.position - chipAt).sqrMagnitude > 1f)
                         gameObject.SetActive(false);
+                }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning("[PluginChrome] bubble owner: " + e.Message); }
+                }
+            }
+
+            // A window that is raised later (the window placer raises it when a control in it is selected, which a press on
+            // the chip does) goes above the bubble: the bubble takes the top place again.
+            void LateUpdate()
+            {
+                try
+                {
+                    Transform p = transform.parent;
+                    if (p != null && transform.GetSiblingIndex() != p.childCount - 1) transform.SetAsLastSibling();
                 }
                 catch (Exception e)
                 {
