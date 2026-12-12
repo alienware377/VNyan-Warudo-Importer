@@ -2637,6 +2637,10 @@ namespace WarudoImporter
                     if (bubble.gameObject.activeSelf && bubbleKey == key && bubbleChip == chip) { Close(); return; }
                     string txt;
                     if (!tips.TryGetValue(key, out txt)) txt = "No explanation written yet for " + key + ".";
+                    // A chip inside a side panel is explained beside that panel, not beside the window the panel hangs on
+                    // (the window's own HelpChips also makes the chips of panels that are its children).
+                    RectTransform host = BubbleHost(control, root);
+                    if (bubble.parent != host) bubble.SetParent(host, false);
                     bubbleKey = key;
                     bubbleChip = chip;
                     bubbleFor = control;
@@ -2653,12 +2657,12 @@ namespace WarudoImporter
 
                     Vector3[] cc = new Vector3[4];
                     control.GetWorldCorners(cc);
-                    Vector3 a = root.InverseTransformPoint(cc[0]), b = root.InverseTransformPoint(cc[2]);
-                    Vector3 cp = root.InverseTransformPoint(chip.position);
-                    Rect rr = root.rect;
+                    Vector3 a = host.InverseTransformPoint(cc[0]), b = host.InverseTransformPoint(cc[2]);
+                    Vector3 cp = host.InverseTransformPoint(chip.position);
+                    Rect rr = host.rect;
                     float ctlTop = rr.yMax - b.y, ctlBottom = rr.yMax - a.y, chipX = cp.x - rr.xMin;
                     if (control.GetComponent<Slider>() != null) { ctlTop -= 7f; ctlBottom += 7f; }   // the row it sits in
-                    Vector2 spot = BubbleSpot(root, ctlTop, ctlBottom, chipX, bw, bh);
+                    Vector2 spot = BubbleSpot(host, ctlTop, ctlBottom, chipX, bw, bh);
                     bubble.anchoredPosition = spot;
                     bubble.gameObject.SetActive(true);
                     bubble.SetAsLastSibling();
@@ -2845,6 +2849,67 @@ namespace WarudoImporter
             f.minHeight = minHeight;
         }
 
+        // The window or side panel a control sits in: the nearest side panel above it, else the window (the child of the
+        // canvas), else the given fallback. "?" bubbles open beside this rectangle.
+        internal static RectTransform BubbleHost(RectTransform control, RectTransform fallback)
+        {
+            RectTransform crt = null;
+            try
+            {
+                Canvas cv = control.GetComponentInParent<Canvas>();
+                crt = cv != null ? cv.rootCanvas.transform as RectTransform : null;
+            }
+            catch (Exception) { }
+            RectTransform window = null, child = null;
+            for (Transform t = control; t != null && t != crt; t = t.parent)
+            {
+                RectTransform r = t as RectTransform;
+                if (r == null) continue;
+                if (t.GetComponent<SidePanelFollower>() != null) return r;
+                if (r == fallback) return r;
+                if (t.Find(CloseXName) != null) window = r;   // the highest one is the window
+                if (crt != null && t.parent == crt) child = r;
+            }
+            if (window != null) return window;
+            return fallback != null ? fallback : child;
+        }
+
+        /// <summary>
+        /// For a plugin with its own "?" bubble (Soft Body Suite, Soft Dent): where a bubble of bw by bh should open for the
+        /// chip of a control. Beside the window or side panel the control is in (right, else left, level with the control)
+        /// when the canvas has room and no other plugin window is there; else below the control row, else above it; never
+        /// over the control. <paramref name="window"/> is the window the control is in (a side panel above the control
+        /// counts instead); null finds it from the shared X. Returns the world position of the bubble's top-left corner
+        /// (convert it into the bubble's own parent with InverseTransformPoint), or false when nothing could be worked
+        /// out (keep the old placement).
+        /// </summary>
+        public static bool BubblePlace(RectTransform chip, RectTransform control, RectTransform window, float bw, float bh, out Vector3 topLeftWorld)
+        {
+            topLeftWorld = Vector3.zero;
+            try
+            {
+                if (chip == null || control == null) return false;
+                RectTransform host = BubbleHost(control, window);
+                if (host == null) return false;
+                Vector3[] cc = new Vector3[4];
+                control.GetWorldCorners(cc);
+                Vector3 a = host.InverseTransformPoint(cc[0]), b = host.InverseTransformPoint(cc[2]);
+                Vector3 cp = host.InverseTransformPoint(chip.position);
+                Rect rr = host.rect;
+                float ctlTop = rr.yMax - Mathf.Max(a.y, b.y), ctlBottom = rr.yMax - Mathf.Min(a.y, b.y), chipX = cp.x - rr.xMin;
+                if (control.GetComponent<Slider>() != null) { ctlTop -= 7f; ctlBottom += 7f; }
+                Vector2 spot = BubbleSpot(host, ctlTop, ctlBottom, chipX, bw, bh);
+                topLeftWorld = host.TransformPoint(new Vector3(rr.xMin + spot.x, rr.yMax + spot.y, 0f));
+                return true;
+            }
+            catch (Exception e)
+            {
+                if (!bubblePlaceWarned) { bubblePlaceWarned = true; Debug.LogWarning("[PluginChrome] bubble placement failed: " + e.Message); }
+                return false;
+            }
+        }
+        static bool bubblePlaceWarned, bubbleSpotWarned;
+
         // The spot for a "?" bubble of bw by bh, in the root's own top-left based coordinates (anchored position, y negative
         // downwards). First choice: beside the root (right, else left) where no other plugin window or panel is and the
         // canvas has room, level with the control. Else below the control, else above it, else wherever it fits.
@@ -2858,9 +2923,14 @@ namespace WarudoImporter
                 if (crt != null)
                 {
                     List<Rect> others = new List<Rect>();
-                    for (int i = 0; i < crt.childCount; i++)
+                    // The plugin windows are siblings under one parent (VNyan puts them in a layer of its own, not
+                    // directly under the canvas): the parent of the highest ancestor of the root that has a shared X.
+                    RectTransform layer = crt;
+                    for (Transform up = root; up != null && up != crt; up = up.parent)
+                        if (up.Find(CloseXName) != null && up.parent as RectTransform != null) layer = (RectTransform)up.parent;
+                    for (int i = 0; i < layer.childCount; i++)
                     {
-                        RectTransform c = crt.GetChild(i) as RectTransform;
+                        RectTransform c = layer.GetChild(i) as RectTransform;
                         if (c == null || !c.gameObject.activeInHierarchy || c.Find(CloseXName) == null) continue;
                         if (c != root) others.Add(CanvasRect(crt, c));
                         SidePanelFollower[] kids = c.GetComponentsInChildren<SidePanelFollower>(false);
@@ -2868,13 +2938,40 @@ namespace WarudoImporter
                             if ((RectTransform)kids[k].transform != root) others.Add(CanvasRect(crt, (RectTransform)kids[k].transform));
                     }
                     float by = Mathf.Clamp(ctlTop, 4f, Mathf.Max(4f, rr.height - bh - 4f));
-                    for (int side = 0; side < 2; side++)
+                    // beside the root first; when a neighbour (the window, another panel) is there, beside the whole row of
+                    // windows and panels that touch it
+                    float[] bxs = new float[4];
+                    bxs[0] = rr.width + 6f;
+                    bxs[1] = -(bw + 6f);
+                    bxs[2] = bxs[0]; bxs[3] = bxs[1];
+                    Rect self = CanvasRect(crt, root);
+                    float cx0 = self.xMin, cx1 = self.xMax;
+                    bool grew = true;
+                    bool[] joined = new bool[others.Count];
+                    while (grew)
                     {
-                        float bx = side == 0 ? rr.width + 6f : -(bw + 6f);
+                        grew = false;
+                        for (int k = 0; k < others.Count; k++)
+                        {
+                            Rect o = others[k];
+                            if (joined[k] || o.yMin >= self.yMax || o.yMax <= self.yMin || o.xMin > cx1 + 24f || o.xMax < cx0 - 24f) continue;
+                            joined[k] = true; grew = true;
+                            cx0 = Mathf.Min(cx0, o.xMin); cx1 = Mathf.Max(cx1, o.xMax);
+                        }
+                    }
+                    if (cx1 > self.xMax + 0.5f || cx0 < self.xMin - 0.5f)
+                    {
+                        float kx = root.lossyScale.x > 0.0001f ? crt.lossyScale.x / root.lossyScale.x : 1f;
+                        bxs[2] = rr.width + 6f + (cx1 - self.xMax) * kx;
+                        bxs[3] = -(bw + 6f) - (self.xMin - cx0) * kx;
+                    }
+                    Rect cr = crt.rect;
+                    for (int side = 0; side < 4; side++)
+                    {
+                        float bx = bxs[side];
                         Vector3 a = crt.InverseTransformPoint(root.TransformPoint(new Vector3(rr.xMin + bx, rr.yMax - by - bh, 0f)));
                         Vector3 z = crt.InverseTransformPoint(root.TransformPoint(new Vector3(rr.xMin + bx + bw, rr.yMax - by, 0f)));
                         Rect cand = Rect.MinMaxRect(a.x, a.y, z.x, z.y);
-                        Rect cr = crt.rect;
                         if (cand.xMin < cr.xMin + 2f || cand.xMax > cr.xMax - 2f || cand.yMin < cr.yMin + 2f || cand.yMax > cr.yMax - 2f) continue;
                         bool hit = false;
                         for (int k = 0; k < others.Count && !hit; k++) hit = cand.Overlaps(others[k]);
@@ -2882,7 +2979,10 @@ namespace WarudoImporter
                     }
                 }
             }
-            catch (Exception) { }
+            catch (Exception e)
+            {
+                if (!bubbleSpotWarned) { bubbleSpotWarned = true; Debug.LogWarning("[PluginChrome] bubble spot: " + e.Message); }
+            }
             float x = Mathf.Clamp(chipX - bw + 20f, 4f, Mathf.Max(4f, rr.width - bw - 4f));
             float y = ctlBottom + 4f;
             if (y + bh > rr.height - 4f)
@@ -2917,17 +3017,53 @@ namespace WarudoImporter
             internal float minHeight = 300f;
             const float Gap = 8f, Margin = 12f;
 
-            void OnEnable() { Place(); }
+            // Every shown panel, oldest first by order. Panels of one window never overlap: the first one takes the right
+            // side (else the left), the next one the free side, then further out on a side that has room; when there is no
+            // room at all the older panels are closed so the newer one can open.
+            static readonly List<SidePanelFollower> All = new List<SidePanelFollower>();
+            static readonly List<SidePanelFollower> Group = new List<SidePanelFollower>();
+            static int seq;
+            int order;
+            bool warned;
+
+            void OnEnable()
+            {
+                if (!All.Contains(this)) All.Add(this);
+                order = ++seq;
+                Place();
+            }
+
+            void OnDisable() { All.Remove(this); }
             void LateUpdate() { Place(); }
 
+            // 1 right of the window or of the panels already on that side, -1 left, 0 no room on either side.
+            static int PickSide(Rect cr, float w, float rEdge, float lEdge, int rN, int lN)
+            {
+                bool fitsR = cr.xMax - Margin - rEdge - Gap >= w;
+                bool fitsL = lEdge - Gap - (cr.xMin + Margin) >= w;
+                if (rN == 0 && fitsR) return 1;
+                if (lN == 0 && fitsL) return -1;
+                if (fitsR) return 1;
+                if (fitsL) return -1;
+                return 0;
+            }
+
             void Place()
+            {
+                try { PlaceNow(); }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning("[PluginChrome] side panel placement failed: " + e.Message); }
+                }
+            }
+
+            void PlaceNow()
             {
                 if (window == null) return;
                 RectTransform self = (RectTransform)transform;
                 RectTransform canvas = window.parent as RectTransform;
                 if (canvas == null || canvas.rect.height < 50f) return;
                 Rect cr = canvas.rect;
-                float w = self.rect.width;
                 float wh = window.rect.height, ww = window.rect.width;
                 // the window in canvas space
                 float wLeft = window.localPosition.x - window.pivot.x * ww;
@@ -2935,17 +3071,9 @@ namespace WarudoImporter
                 float wTop = window.localPosition.y + (1f - window.pivot.y) * wh;
                 float maxH = Mathf.Max(200f, cr.height - 2f * Margin);
                 float h = Mathf.Min(maxH, Mathf.Max(minHeight, wh));
-                bool right = cr.xMax - Margin - wRight - Gap >= w;
-                bool left = wLeft - Gap - (cr.xMin + Margin) >= w;
-                float x;
-                if (right) x = wRight + Gap;
-                else if (left) x = wLeft - Gap - w;
-                else
-                {
-                    float roomR = cr.xMax - wRight, roomL = wLeft - cr.xMin;
-                    x = roomR >= roomL ? wRight + Gap : wLeft - Gap - w;
-                    x = Mathf.Clamp(x, cr.xMin + Margin, Mathf.Max(cr.xMin + Margin, cr.xMax - Margin - w));
-                }
+                float w = self.rect.width;
+                float x = PlaceX(self, cr, wLeft, wRight);
+                if (!isActiveAndEnabled) return;   // closed to make room for a newer panel
                 float top = Mathf.Min(wTop, cr.yMax - Margin);
                 if (top - h < cr.yMin + Margin) top = cr.yMin + Margin + h;
                 top = Mathf.Min(top, cr.yMax - Margin);
@@ -2961,6 +3089,55 @@ namespace WarudoImporter
                     lp.y = top - (1f - self.pivot.y) * h;
                     self.localPosition = lp;
                 }
+            }
+
+            // The left edge of this panel in canvas space.
+            float PlaceX(RectTransform self, Rect cr, float wLeft, float wRight)
+            {
+                Group.Clear();
+                for (int i = 0; i < All.Count; i++)
+                {
+                    SidePanelFollower f = All[i];
+                    if (f == null || f.window != window || !f.isActiveAndEnabled) continue;
+                    int at = Group.Count;
+                    while (at > 0 && Group[at - 1].order > f.order) at--;
+                    Group.Insert(at, f);
+                }
+                if (!Group.Contains(this)) Group.Add(this);
+                float rEdge = wRight, lEdge = wLeft, mine = float.NaN;
+                int rN = 0, lN = 0;
+                for (int k = 0; k < Group.Count; k++)
+                {
+                    SidePanelFollower f = Group[k];
+                    float pw = ((RectTransform)f.transform).rect.width;
+                    int side = PickSide(cr, pw, rEdge, lEdge, rN, lN);
+                    if (side == 0 && k > 0 && PickSide(cr, pw, wRight, wLeft, 0, 0) != 0)
+                    {
+                        // it would fit beside the window alone: the older panels make room
+                        for (int j = 0; j < k; j++)
+                        {
+                            if (Group[j] == null || !Group[j].gameObject.activeSelf) continue;
+                            Debug.Log("[PluginChrome] side panel '" + Group[j].name + "' closed: no room beside the window for '" + f.name + "'");
+                            Group[j].gameObject.SetActive(false);
+                        }
+                        rEdge = wRight; lEdge = wLeft; rN = 0; lN = 0;
+                        side = PickSide(cr, pw, rEdge, lEdge, rN, lN);
+                    }
+                    float x;
+                    if (side == 1) { x = rEdge + Gap; rEdge = x + pw; rN++; }
+                    else if (side == -1) { x = lEdge - Gap - pw; lEdge = x; lN++; }
+                    else
+                    {
+                        // no room on either side of a window this wide: pushed inside the canvas
+                        float roomR = cr.xMax - wRight, roomL = wLeft - cr.xMin;
+                        x = roomR >= roomL ? wRight + Gap : wLeft - Gap - pw;
+                        x = Mathf.Clamp(x, cr.xMin + Margin, Mathf.Max(cr.xMin + Margin, cr.xMax - Margin - pw));
+                    }
+                    if (f == this) mine = x;
+                }
+                Group.Clear();
+                if (float.IsNaN(mine)) return wRight + Gap;
+                return mine;
             }
         }
 
@@ -4089,13 +4266,17 @@ exit 0
                 ClampNow();
                 Vector2 o = CentreOffset(rt, parent);
                 Debug.Log("[" + key + "] window placed at " + Mathf.RoundToInt(o.x) + "," + Mathf.RoundToInt(o.y) + " (" + how + ")");
+                // a window that opens comes to the front, whatever order the windows were made in
+                Raise();
                 FixDropdowns();
             }
             catch (Exception e) { Warn(e); }
         }
 
-        // Alone: the middle of the canvas. Otherwise one step down and right of the top left corner of the
-        // window that is on top; past the canvas edge it starts again at the canvas top left.
+        // Alone: the middle of the canvas. Otherwise the spot beside the open windows (and the side panels hanging on them)
+        // that is free and closest to the window on top, so a new window never opens under another one. When the canvas
+        // has no free area left it cascades: one step down and right of the top left corner of the window that is on top;
+        // past the canvas edge it starts again at the canvas top left.
         static Vector2 FreeSpot(RectTransform self, RectTransform parent, out string how)
         {
             List<RectTransform> open = new List<RectTransform>();
@@ -4109,9 +4290,15 @@ exit 0
                 if (top == null) top = c;
             }
             if (top == null) { how = "centre"; return Vector2.zero; }
-            how = "free spot";
             Vector2 half = HalfSize(self);
             Rect pr = parent.rect;
+            try
+            {
+                Vector2 beside;
+                if (BesideSpot(open, top, half, parent, out beside)) { how = "free spot beside " + top.name; return beside; }
+            }
+            catch (Exception e) { Debug.LogWarning("[WindowPlacer] free spot search failed: " + e.Message); }
+            how = "free spot";
             Vector2 topLeft = Centre(top) + new Vector2(-HalfSize(top).x, HalfSize(top).y) + new Vector2(Step, -Step);
             for (int tries = 0; tries < 16; tries++)
             {
@@ -4128,6 +4315,62 @@ exit 0
             }
             Vector2 centre = topLeft + new Vector2(half.x, -half.y);
             return centre - (Vector2)pr.center;
+        }
+
+        // A place on the canvas where a window of this size touches no open window and no side panel of one: the nearest
+        // to the window on top, among the spots right, left, below and above every taken area and the canvas corners.
+        static bool BesideSpot(List<RectTransform> open, RectTransform top, Vector2 half, RectTransform parent, out Vector2 offset)
+        {
+            offset = Vector2.zero;
+            const float Gap = 10f;
+            Rect pr = parent.rect;
+            float w = 2f * half.x, h = 2f * half.y;
+            if (w > pr.width - 2f * Margin || h > pr.height - 2f * Margin) return false;
+            List<Rect> taken = new List<Rect>();
+            for (int i = 0; i < open.Count; i++)
+            {
+                taken.Add(RectIn(parent, open[i]));
+                PluginChrome.SidePanelFollower[] panels = open[i].GetComponentsInChildren<PluginChrome.SidePanelFollower>(false);
+                for (int k = 0; k < panels.Length; k++)
+                    if (panels[k].transform != open[i]) taken.Add(RectIn(parent, (RectTransform)panels[k].transform));
+            }
+            List<Vector2> spots = new List<Vector2>();   // top left corners
+            for (int i = 0; i < taken.Count; i++)
+            {
+                Rect t = taken[i];
+                spots.Add(new Vector2(t.xMax + Gap, t.yMax));
+                spots.Add(new Vector2(t.xMin - Gap - w, t.yMax));
+                spots.Add(new Vector2(t.xMin, t.yMin - Gap));
+                spots.Add(new Vector2(t.xMin, t.yMax + Gap + h));
+            }
+            spots.Add(new Vector2(pr.xMin + Wrap, pr.yMax - Wrap));
+            spots.Add(new Vector2(pr.xMax - Wrap - w, pr.yMax - Wrap));
+            spots.Add(new Vector2(pr.xMin + Wrap, pr.yMin + Wrap + h));
+            spots.Add(new Vector2(pr.xMax - Wrap - w, pr.yMin + Wrap + h));
+            Vector2 near = Centre(top);
+            float best = float.MaxValue;
+            for (int i = 0; i < spots.Count; i++)
+            {
+                float x = Mathf.Clamp(spots[i].x, pr.xMin + Margin, pr.xMax - Margin - w);
+                float y = Mathf.Clamp(spots[i].y, pr.yMin + Margin + h, pr.yMax - Margin);
+                Rect cand = new Rect(x, y - h, w, h);
+                bool hit = false;
+                for (int k = 0; k < taken.Count && !hit; k++) hit = cand.Overlaps(taken[k]);
+                if (hit) continue;
+                Vector2 centre = new Vector2(x + half.x, y - half.y);
+                float d = (centre - near).sqrMagnitude;
+                if (d < best) { best = d; offset = centre - (Vector2)pr.center; }
+            }
+            return best < float.MaxValue;
+        }
+
+        // The rectangle of a window or panel in the parent's local space (any depth below it).
+        static Rect RectIn(RectTransform parent, RectTransform r)
+        {
+            Vector3[] c = new Vector3[4];
+            r.GetWorldCorners(c);
+            Vector3 a = parent.InverseTransformPoint(c[0]), b = parent.InverseTransformPoint(c[2]);
+            return Rect.MinMaxRect(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y), Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
         }
 
         // ------------------------------------------------------------ dropdown lists
