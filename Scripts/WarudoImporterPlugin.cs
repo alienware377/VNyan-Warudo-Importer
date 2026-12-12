@@ -1525,6 +1525,9 @@ namespace WarudoImporter
         static void KillGo(GameObject go)
         {
             if (go == null) return;
+            // Destroy only takes effect at the end of the frame, so switch it off first: the chip pass that
+            // follows must not see it.
+            go.SetActive(false);
             if (Application.isPlaying) Destroy(go); else DestroyImmediate(go);
         }
 
