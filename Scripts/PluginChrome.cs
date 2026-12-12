@@ -2520,7 +2520,7 @@ namespace WarudoImporter
                     }
                     string k = key;
                     RectTransform ctl = control;
-                    b.onClick.AddListener(delegate { Show(k, rt, ctl); });
+                    b.onClick.AddListener(delegate { RaiseWindowOf(rt); Show(k, rt, ctl); });
                     rt.SetAsLastSibling();
                     used.Add(key);
                     return rt;
@@ -2665,7 +2665,7 @@ namespace WarudoImporter
                     Vector2 spot = BubbleSpot(host, ctlTop, ctlBottom, chipX, bw, bh);
                     bubble.anchoredPosition = spot;
                     bubble.gameObject.SetActive(true);
-                    bubble.SetAsLastSibling();
+                    KeepBubbleOnTop(bubble, chip);
                     KeepOnScreen(bubble);
                     CloseOtherBubbles(bubble);
                     chipWas = chip.position;
@@ -2873,6 +2873,8 @@ namespace WarudoImporter
                 RectTransform crt = cv != null ? cv.rootCanvas.transform as RectTransform : null;
                 if (crt == null) return;
                 RectTransform layer = WindowLayer(keep, crt);
+                // a bubble that was moved up into the window layer has no window above it any more: its parent is the layer
+                if (layer == crt && keep.parent != null && keep.parent != crt && keep.parent as RectTransform != null) layer = (RectTransform)keep.parent;
                 Transform[] all = layer.GetComponentsInChildren<Transform>(false);
                 for (int i = 0; i < all.Length; i++)
                 {
@@ -2887,6 +2889,81 @@ namespace WarudoImporter
             }
         }
         static bool closeBubblesWarned;
+
+        /// <summary>
+        /// Pressing a "?" chip brings the window (or popup) it sits in to the front of the window layer.
+        /// </summary>
+        public static void RaiseWindowOf(Transform chip)
+        {
+            try
+            {
+                if (chip == null) return;
+                Canvas cv = chip.GetComponentInParent<Canvas>();
+                RectTransform crt = cv != null ? cv.rootCanvas.transform as RectTransform : null;
+                if (crt == null) return;
+                RectTransform layer = WindowLayer(chip, crt);
+                Transform w = chip;
+                while (w != null && w.parent != layer) w = w.parent;
+                if (w != null && w.GetSiblingIndex() != layer.childCount - 1) w.SetAsLastSibling();
+            }
+            catch (Exception e)
+            {
+                if (!raiseWarned) { raiseWarned = true; Debug.LogWarning("[PluginChrome] raising a window failed: " + e.Message); }
+            }
+        }
+        static bool raiseWarned;
+
+        /// <summary>
+        /// For a "?" bubble that is open: raises the window of the chip, then moves the bubble up into the window layer as its
+        /// last child, so it is drawn on top of every window and panel, and keeps it where it is on the screen. It closes
+        /// itself when its chip is no longer shown (the window or panel closed) or has moved (scrolled, dragged). A plugin that
+        /// keeps one bubble object puts it back under its own parent each time it opens (SetParent(parent, false)).
+        /// </summary>
+        public static void KeepBubbleOnTop(RectTransform bubble, Transform chip)
+        {
+            try
+            {
+                if (bubble == null || chip == null) return;
+                Canvas cv = chip.GetComponentInParent<Canvas>();
+                RectTransform crt = cv != null ? cv.rootCanvas.transform as RectTransform : null;
+                if (crt == null) return;
+                RectTransform layer = WindowLayer(chip, crt);
+                RaiseWindowOf(chip);
+                if (bubble.parent != layer) bubble.SetParent(layer, true);
+                bubble.SetAsLastSibling();
+                BubbleOwner o = bubble.GetComponent<BubbleOwner>();
+                if (o == null) o = bubble.gameObject.AddComponent<BubbleOwner>();
+                o.Follow(chip);
+            }
+            catch (Exception e)
+            {
+                if (!topWarned) { topWarned = true; Debug.LogWarning("[PluginChrome] keeping a bubble on top failed: " + e.Message); }
+            }
+        }
+        static bool topWarned;
+
+        // Closes the bubble it sits on when its chip is hidden (the window or panel closed), or moved away.
+        internal sealed class BubbleOwner : MonoBehaviour
+        {
+            Transform chip;
+            Vector3 chipAt;
+            bool warned;
+
+            internal void Follow(Transform c) { chip = c; chipAt = c.position; }
+
+            void Update()
+            {
+                try
+                {
+                    if (chip == null || !chip.gameObject.activeInHierarchy || (chip.position - chipAt).sqrMagnitude > 1f)
+                        gameObject.SetActive(false);
+                }
+                catch (Exception e)
+                {
+                    if (!warned) { warned = true; Debug.LogWarning("[PluginChrome] bubble owner: " + e.Message); }
+                }
+            }
+        }
 
         // The window or side panel a control sits in: the nearest side panel above it, else the window (the child of the
         // canvas), else the given fallback. "?" bubbles open beside this rectangle.
