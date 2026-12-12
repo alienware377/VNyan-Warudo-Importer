@@ -72,6 +72,9 @@ namespace WarudoImporter
             d["Recent_Title"] = "The last 8 .warudo files you loaded, newest first. Press Load on a row to open that file as if you had picked it with Browse. "
                 + "The x on a row only takes it off this list, your file is never touched. A grey row means the file was moved or deleted.";
             d["Recent_Close"] = "Closes this list and takes you back to the window. No file is loaded and nothing is changed.";
+            d["Recent_Load"] = "Opens this file right away, just as if you had picked it with Browse. The list closes and the file is checked. "
+                + "It is greyed out when the file was moved or deleted.";
+            d["Recent_Remove"] = "Takes this one row off the list. Your file stays where it is and is not touched. You can load it again with Browse later.";
             d["Recent_Clear"] = "Empties the whole list. The files themselves stay where they are. The list fills up again as you load files.";
 
             // ---- bone picker

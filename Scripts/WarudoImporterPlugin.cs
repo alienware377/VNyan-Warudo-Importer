@@ -83,6 +83,8 @@ namespace WarudoImporter
         GameObject recentPanel;
         RectTransform recentRt;
         RectTransform recentList;
+        PluginChrome.HelpChips recentHelp;   // for the "?" on the Load and x buttons of each row (rows are rebuilt)
+        bool recentChipWarned;
         Button recentClearBtn;
         const float RECENT_W = 500f;
         const float RECENT_ROW = 40f;
@@ -760,6 +762,7 @@ namespace WarudoImporter
                 Transform rtitle = PluginChrome.FindDeep(recentRt, "Recent_Title");
                 if (rtitle != null) HeadingChip(rh, (RectTransform)rtitle, "Recent_Title");
                 sideHelp.Add(rh);
+                recentHelp = rh;
             }
             RectTransform prt = pickerWindow != null ? pickerWindow.GetComponent<RectTransform>() : null;
             if (prt != null)
@@ -1101,7 +1104,7 @@ namespace WarudoImporter
                     string captured = path;
                     load.onClick.AddListener(delegate { LoadRecent(captured); });
 
-                    Text nameLbl = MakeLabel(recentList, "Name", name, 68f, y + 3f, w - 68f - 32f, 18f);
+                    Text nameLbl = MakeLabel(recentList, "Name", name, 68f, y + 3f, w - 68f - 50f, 18f);
                     nameLbl.fontStyle = FontStyle.Bold;
                     nameLbl.horizontalOverflow = HorizontalWrapMode.Overflow;
                     nameLbl.color = exists ? good : dim;
@@ -1110,17 +1113,38 @@ namespace WarudoImporter
                     string sub = exists
                         ? RecentFiles.Shorten(folder, 52) + "   |   " + when
                         : "file moved or deleted   |   was " + RecentFiles.Shorten(folder, 34);
-                    Text subLbl = MakeLabel(recentList, "Sub", sub, 68f, y + 21f, w - 68f - 32f, 16f);
+                    Text subLbl = MakeLabel(recentList, "Sub", sub, 68f, y + 21f, w - 68f - 50f, 16f);
                     subLbl.fontSize = 10;
                     subLbl.horizontalOverflow = HorizontalWrapMode.Overflow;
                     subLbl.color = exists ? new Color(0.66f, 0.7f, 0.78f) : dim;
 
                     Button rm = MakeButton(recentList, "Remove_" + i, "x", w - 26f, y + 8f, 22f, 22f);
                     rm.onClick.AddListener(delegate { RemoveRecent(captured); });
+                    AddRecentRowChips(load, rm);
                 }
                 SetContentHeight(recentList, recent.Count * RECENT_ROW);
             }
             catch (Exception e) { Debug.LogWarning(LOG + "recent list: " + e.Message); }
+        }
+
+        // A "?" for the Load and the x button of a row. The x button is small, so its chip sits just left of it
+        // and the "x" stays centred and clickable.
+        void AddRecentRowChips(Button load, Button rm)
+        {
+            if (recentHelp == null) return;
+            try
+            {
+                recentHelp.Add((RectTransform)load.transform, "Recent_Load");
+                RectTransform c = recentHelp.Add((RectTransform)rm.transform, "Recent_Remove");
+                if (c != null)
+                {
+                    c.anchoredPosition = new Vector2(-24f, -4f);
+                }
+            }
+            catch (Exception e)
+            {
+                if (!recentChipWarned) { recentChipWarned = true; Debug.LogWarning(LOG + "recent row help: " + e.Message); }
+            }
         }
 
         void LoadRecent(string path)
