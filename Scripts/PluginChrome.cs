@@ -4230,8 +4230,8 @@ exit 0
         }
 
         // Brings a window that is almost entirely off the canvas back into full view. One that only
-        // hangs over an edge (parked half out of the way) is left where it is. A window larger than
-        // the canvas is pinned to its top left, so the title stays in reach.
+        // hangs over the bottom or a side (parked half out of the way) is left where it is, but never
+        // over the top. A window larger than the canvas is pinned to its top left, so the title stays in reach.
         void ClampNow()
         {
             RectTransform rt = (RectTransform)transform;
@@ -4239,6 +4239,13 @@ exit 0
             if (parent == null) return;
             Rect pr = parent.rect;
             if (pr.width < 50f || pr.height < 50f) return;
+            // the title bar always stays in reach: a window whose top edge is above the canvas comes down
+            // (a spot saved while the window was shorter can put a taller window's top out of sight)
+            {
+                Vector2 hs0 = HalfSize(rt), c0 = Centre(rt);
+                float over = c0.y + hs0.y - (pr.yMax - Margin);
+                if (over > 0.01f) SetCentre(rt, parent, new Vector2(c0.x, c0.y - over) - (Vector2)pr.center);
+            }
             // a window may hang off the edge; only pull it back when about 87% of it is out of sight
             {
                 Vector2 hs = HalfSize(rt), cc = Centre(rt);
