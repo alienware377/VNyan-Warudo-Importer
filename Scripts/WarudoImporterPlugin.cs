@@ -84,7 +84,7 @@ namespace WarudoImporter
         RectTransform recentRt;
         RectTransform recentList;
         Button recentClearBtn;
-        const float RECENT_W = 536f;
+        const float RECENT_W = 500f;
         const float RECENT_ROW = 40f;
 
         // Picker overlay (bone assignment).
@@ -92,7 +92,6 @@ namespace WarudoImporter
         RectTransform pickerContent;
         Text pickerTitle;
         HumanBodyBones pickerBone;
-        const float PICKER_H = 430f;
 
         static readonly string[] CATEGORY_TOGGLES = { "Hair", "Skirt", "Tail", "Ears", "Breast", "Misc" };
 
@@ -875,39 +874,13 @@ namespace WarudoImporter
             RectTransform prt = pickerWindow != null ? pickerWindow.GetComponent<RectTransform>() : null;
             if (prt != null)
             {
+                PluginChrome.FollowWindow(prt, wrt, 360f);   // before the X, so it gets no window placer
                 PluginChrome.EnsureCloseX(prt, ClosePicker, uiFont);
                 PluginChrome.HideOtherClose(prt, "Button_PickerClose");
             }
         }
 
-        // ----- pop-ups: never taller than the screen -----
-
-        /// <summary>
-        /// Puts a pop-up (a child of the window) below the window's title bar, centred, at most
-        /// <paramref name="full"/> tall and always inside the canvas with a small margin. Run it each time the pop-up opens.
-        /// </summary>
-        void PlacePopup(RectTransform panel, float full, float width)
-        {
-            RectTransform wrt = window.GetComponent<RectTransform>();
-            RectTransform cv = wrt.parent as RectTransform;
-            float top = wrt.rect.yMax - 38f;
-            float lowest = -100000f, highest = 100000f;
-            if (cv != null && cv.rect.height > 50f)
-            {
-                Vector3[] c = new Vector3[4];
-                cv.GetWorldCorners(c);
-                Vector3 lo = wrt.InverseTransformPoint(c[0]);
-                Vector3 hi = wrt.InverseTransformPoint(c[2]);
-                lowest = lo.y + 12f;
-                highest = hi.y - 12f;
-            }
-            if (top > highest) top = highest;
-            float h = Mathf.Min(full, top - lowest);
-            h = Mathf.Max(h, Mathf.Min(160f, highest - lowest));
-            if (top - h < lowest) top = lowest + h;
-            panel.sizeDelta = new Vector2(width, h);
-            panel.anchoredPosition = new Vector2((wrt.rect.width - width) * 0.5f, top - wrt.rect.yMax);
-        }
+        // ----- side panels: the Recent files list and the bone picker sit beside the window, as tall as it is -----
 
         // The bone picker (made in the prefab) stretches with its height so its list can scroll.
         void PrepareBonePicker()
@@ -968,6 +941,7 @@ namespace WarudoImporter
                 Image bg = recentPanel.AddComponent<Image>();
                 bg.color = new Color(0.10f, 0.11f, 0.14f, 0.99f);
                 recentPanel.AddComponent<SwallowScroll>();
+                PluginChrome.FollowWindow(recentRt, wrt, 360f);
 
                 Text title = MakeLabel(recentRt, "Recent_Title", "Recent files", 10f, 6f, pw - 100f, 24f);
                 title.fontSize = 13; title.fontStyle = FontStyle.Bold;
@@ -1063,8 +1037,6 @@ namespace WarudoImporter
             if (recentPanel == null) return;
             if (recentPanel.activeSelf) { CloseRecent(); return; }
             RebuildRecent();
-            float full = 36f + Mathf.Max(1, recent.Count) * RECENT_ROW + 12f + 46f;
-            PlacePopup(recentRt, full, RECENT_W);
             recentPanel.SetActive(true);
             recentPanel.transform.SetAsLastSibling();
         }
@@ -1079,7 +1051,6 @@ namespace WarudoImporter
             recent.Clear();
             SaveSettings();
             RebuildRecent();
-            if (recentRt != null) PlacePopup(recentRt, 36f + RECENT_ROW + 12f + 46f, RECENT_W);
             Debug.Log(LOG + "Recent files: list cleared.");
         }
 
@@ -1167,8 +1138,6 @@ namespace WarudoImporter
             RecentFiles.Remove(recent, path);
             SaveSettings();
             RebuildRecent();
-            if (recentRt != null && recentPanel != null && recentPanel.activeSelf)
-                PlacePopup(recentRt, 36f + Mathf.Max(1, recent.Count) * RECENT_ROW + 12f + 46f, RECENT_W);
         }
 
         // ----- bone mapping list -----
@@ -1234,7 +1203,6 @@ namespace WarudoImporter
             }
             pickerWindow.SetActive(true);
             pickerWindow.transform.SetAsLastSibling();
-            PlacePopup((RectTransform)pickerWindow.transform, PICKER_H, 320f);
 
             ClearChildren(pickerContent);
             Transform[] all = template.GetComponentsInChildren<Transform>(true);

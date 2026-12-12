@@ -1388,6 +1388,18 @@ namespace WarudoImporter
             public float Margin = 24f;
             /// <summary>The window is never made shorter than this just because the canvas is small.</summary>
             public float MinHeight = 200f;
+            /// <summary>Default height of the window as a share of the canvas height (the owner wants about three quarters of the screen).</summary>
+            public float HeightFraction = 0.75f;
+            /// <summary>The default height is never below this (canvas units), unless the canvas is smaller than this plus the margin.</summary>
+            public float HeightFloor = 420f;
+            /// <summary>Per-window override of the default height in canvas units; 0 = use HeightFraction and HeightFloor. Still never above canvas minus Margin.</summary>
+            public float Height = 0f;
+            /// <summary>The resize grip cannot make the window shorter than this.</summary>
+            public float GripMin = 300f;
+            /// <summary>Show the resize grip at the bottom edge (the chosen height is remembered).</summary>
+            public bool Resizable = true;
+            /// <summary>Name the chosen height is remembered under (file WindowPlaces\&lt;key&gt;.height.txt). Null = the window's name.</summary>
+            public string MemoryKey = null;
             /// <summary>Direct children of the window that stay where they are and never scroll (Title, Label_Status ...).</summary>
             public string[] Pinned = new string[0];
             /// <summary>More direct children to leave alone (side panels, popups). Anything outside the window sideways is left alone too.</summary>
@@ -1447,6 +1459,7 @@ namespace WarudoImporter
                 cap.opt = options;
                 cap.full = h;
                 cap.BuildBar();
+                if (options.Resizable) cap.grip = AddResizeGrip(window, options, delegate { cap.Apply(); });
                 cap.Apply();
                 Debug.Log("[" + window.name + "] window cap: " + move.Count + " row(s) moved into the scroll area, height " + Mathf.RoundToInt(h)
                     + ", shown " + Mathf.RoundToInt(window.rect.height));
@@ -1471,6 +1484,239 @@ namespace WarudoImporter
             Vector3 mid = window.InverseTransformPoint(c.TransformPoint(c.rect.center));
             float x = mid.x - window.rect.xMin;
             return x < 0f || x > window.rect.width;
+        }
+
+        // ------------------------------------------------------------------ height limit and resize grip
+
+        static string SizeFile(string key)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < key.Length; i++)
+                sb.Append(char.IsLetterOrDigit(key[i]) || key[i] == '-' || key[i] == '_' ? key[i] : '_');
+            if (sb.Length == 0) sb.Append("window");
+            return Path.Combine(Path.Combine(Application.persistentDataPath, "WindowPlaces"), sb.ToString() + ".height.txt");
+        }
+
+        static string SizeKey(RectTransform window, CapOptions o)
+        {
+            if (o != null && !string.IsNullOrEmpty(o.MemoryKey)) return o.MemoryKey;
+            string n = window.name;
+            if (n.EndsWith("(Clone)")) n = n.Substring(0, n.Length - 7);
+            return n.Trim();
+        }
+
+        static float LoadHeight(string key)
+        {
+            try
+            {
+                string path = SizeFile(key);
+                if (!File.Exists(path)) return 0f;
+                string[] lines = File.ReadAllLines(path);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string l = lines[i].Trim();
+                    if (!l.StartsWith("h=")) continue;
+                    float v;
+                    if (float.TryParse(l.Substring(2).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v > 50f && v < 20000f) return v;
+                }
+            }
+            catch (Exception) { }
+            return 0f;
+        }
+
+        static void SaveHeight(string key, float h)
+        {
+            try
+            {
+                string path = SizeFile(key);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, "h=" + h.ToString("0.#", CultureInfo.InvariantCulture) + "\r\n");
+            }
+            catch (Exception) { }
+        }
+
+        // the limit for a window given a chosen height (0 = none chosen)
+        static float LimitFor(RectTransform window, CapOptions o, float chosen)
+        {
+            RectTransform p = window.parent as RectTransform;
+            if (p == null || p.rect.height < 50f) return chosen > 0f ? chosen : 100000f;
+            float ch = p.rect.height;
+            float capMax = Mathf.Max(o.MinHeight, ch - o.Margin);
+            float floor = Mathf.Min(o.GripMin, capMax);
+            float def = o.Height > 0f ? o.Height : Mathf.Max(o.HeightFloor, o.HeightFraction * ch);
+            float h = chosen > 0f ? chosen : def;
+            return Mathf.Clamp(h, floor, capMax);
+        }
+
+        /// <summary>
+        /// The tallest this window may be right now: the height the user dragged it to with the grip (remembered between
+        /// runs), else about 55% of the canvas (at least 420 units), always within the canvas minus the margin. Windows that
+        /// do their own scrolling use this instead of their own "canvas minus 24" and call <see cref="AddResizeGrip"/>.
+        /// </summary>
+        public static float HeightLimit(RectTransform window, CapOptions options)
+        {
+            if (options == null) options = new CapOptions();
+            ResizeGrip g = window.GetComponent<ResizeGrip>();
+            return LimitFor(window, options, g != null ? g.chosen : LoadHeight(SizeKey(window, options)));
+        }
+
+        /// <summary>
+        /// Adds a small grip at the bottom edge of the window: dragging it makes the window taller or shorter (between
+        /// options.GripMin and the canvas minus the margin) and the height is remembered per window. <paramref name="changed"/>
+        /// runs while dragging; it must lay the window out again, using <see cref="HeightLimit"/> as the tallest it may be
+        /// (a window made with CapWindow does this by itself). Safe to call twice. Returns null when it fails.
+        /// </summary>
+        public static ResizeGrip AddResizeGrip(RectTransform window, CapOptions options, Action changed)
+        {
+            try
+            {
+                if (window == null) return null;
+                if (options == null) options = new CapOptions();
+                ResizeGrip g = window.GetComponent<ResizeGrip>();
+                if (g == null)
+                {
+                    g = window.gameObject.AddComponent<ResizeGrip>();
+                    g.key = SizeKey(window, options);
+                    g.chosen = LoadHeight(g.key);
+                    g.Build(window);
+                }
+                g.opt = options;
+                g.changed = changed;
+                return g;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[" + (window != null ? window.name : "window") + "] resize grip failed: " + e.Message);
+                return null;
+            }
+        }
+
+        /// <summary>Lives on a window: holds the chosen height and the grip at the bottom edge.</summary>
+        public sealed class ResizeGrip : MonoBehaviour
+        {
+            internal RectTransform win, hit, pill;
+            internal CapOptions opt = new CapOptions();
+            internal string key = "";
+            internal float chosen;          // 0 = nothing chosen yet
+            internal Action changed;
+            Image pillImg;
+
+            internal void Build(RectTransform window)
+            {
+                win = window;
+                GameObject h = new GameObject("Cap_Grip", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                hit = (RectTransform)h.transform;
+                hit.SetParent(window, false);
+                hit.anchorMin = new Vector2(0f, 0f);
+                hit.anchorMax = new Vector2(1f, 0f);
+                hit.pivot = new Vector2(0.5f, 0f);
+                hit.sizeDelta = new Vector2(0f, 12f);
+                hit.anchoredPosition = Vector2.zero;
+                Image hi = h.GetComponent<Image>();
+                hi.color = new Color(1f, 1f, 1f, 0.004f);
+                GameObject pl = new GameObject("Pill", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                pill = (RectTransform)pl.transform;
+                pill.SetParent(hit, false);
+                pill.anchorMin = new Vector2(0.5f, 0f);
+                pill.anchorMax = new Vector2(0.5f, 0f);
+                pill.pivot = new Vector2(0.5f, 0f);
+                pill.sizeDelta = new Vector2(64f, 4f);
+                pill.anchoredPosition = new Vector2(0f, 3f);
+                pillImg = pl.GetComponent<Image>();
+                pillImg.color = new Color(0.78f, 0.82f, 0.9f, 0.45f);
+                pillImg.raycastTarget = false;
+                GripDrag d = h.AddComponent<GripDrag>();
+                d.grip = this;
+                hit.SetAsLastSibling();
+            }
+
+            internal void Show(bool on)
+            {
+                if (hit != null && hit.gameObject.activeSelf != on) hit.gameObject.SetActive(on);
+            }
+
+            internal void Hover(bool on)
+            {
+                if (pillImg != null) pillImg.color = new Color(0.9f, 0.94f, 1f, on ? 0.9f : 0.45f);
+            }
+
+            /// <summary>Sets the chosen height (clamped), lays the window out again. save: remember it for the next run.</summary>
+            public void SetHeight(float h, bool save)
+            {
+                chosen = LimitFor(win, opt, h);
+                if (changed != null) changed();
+                if (save) SaveHeight(key, chosen);
+            }
+
+            /// <summary>The chosen height, 0 when the user never chose one.</summary>
+            public float Chosen { get { return chosen; } }
+        }
+
+        internal sealed class GripDrag : MonoBehaviour, UnityEngine.EventSystems.IBeginDragHandler,
+            UnityEngine.EventSystems.IDragHandler, UnityEngine.EventSystems.IEndDragHandler,
+            UnityEngine.EventSystems.IPointerEnterHandler, UnityEngine.EventSystems.IPointerExitHandler,
+            UnityEngine.EventSystems.IPointerDownHandler
+        {
+            internal ResizeGrip grip;
+            float offset;
+            bool dragging;
+
+            bool Pointer(UnityEngine.EventSystems.PointerEventData e, out float y)
+            {
+                y = 0f;
+                RectTransform canvas = grip.win.parent as RectTransform;
+                if (canvas == null) return false;
+                Vector2 lp;
+                if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(canvas, e.position, e.pressEventCamera, out lp)) return false;
+                y = lp.y;
+                return true;
+            }
+
+            public void OnPointerDown(UnityEngine.EventSystems.PointerEventData e) { }
+            public void OnPointerEnter(UnityEngine.EventSystems.PointerEventData e) { grip.Hover(true); }
+            public void OnPointerExit(UnityEngine.EventSystems.PointerEventData e) { if (!dragging) grip.Hover(false); }
+
+            public void OnBeginDrag(UnityEngine.EventSystems.PointerEventData e)
+            {
+                try
+                {
+                    float y;
+                    if (!Pointer(e, out y)) return;
+                    RectTransform w = grip.win;
+                    float s = Mathf.Abs(w.localScale.y);
+                    float top = w.localPosition.y + (1f - w.pivot.y) * w.rect.height * s;
+                    offset = y - (top - w.rect.height * s);
+                    dragging = true;
+                }
+                catch (Exception) { dragging = false; }
+            }
+
+            public void OnDrag(UnityEngine.EventSystems.PointerEventData e)
+            {
+                try
+                {
+                    if (!dragging) return;
+                    float y;
+                    if (!Pointer(e, out y)) return;
+                    RectTransform w = grip.win;
+                    RectTransform canvas = (RectTransform)w.parent;
+                    float s = Mathf.Abs(w.localScale.y);
+                    float top = w.localPosition.y + (1f - w.pivot.y) * w.rect.height * s;
+                    float h = (top - (y - offset)) / s;
+                    // not past the bottom of the canvas while dragging (it would push the window up under the pointer)
+                    float room = (top - (canvas.rect.yMin + 4f)) / s;
+                    if (room > grip.opt.GripMin) h = Mathf.Min(h, room);
+                    grip.SetHeight(h, false);
+                }
+                catch (Exception) { }
+            }
+
+            public void OnEndDrag(UnityEngine.EventSystems.PointerEventData e)
+            {
+                dragging = false;
+                grip.Hover(false);
+                try { SaveHeight(grip.key, grip.chosen); } catch (Exception) { }
+            }
         }
 
         /// <summary>Where the rows of a capped window live (its top-left is the window's old top-left). The window itself when it is not capped.</summary>
@@ -1604,6 +1850,7 @@ namespace WarudoImporter
         internal sealed class WindowCap : MonoBehaviour, UnityEngine.EventSystems.IScrollHandler
         {
             internal RectTransform win, view, content, bar, handle;
+            internal ResizeGrip grip;
             internal CapOptions opt = new CapOptions();
             internal float full, scroll;
             Vector2 lastCanvas;
@@ -1611,12 +1858,11 @@ namespace WarudoImporter
             bool warned;
             const float BarW = 7f;
 
-            internal float CapHeight()
-            {
-                RectTransform p = win.parent as RectTransform;
-                if (p == null || p.rect.height < 50f) return 100000f;
-                return Mathf.Max(opt.MinHeight, p.rect.height - opt.Margin);
-            }
+            // the strip at the bottom that the rows never run into (the resize grip sits there)
+            internal float Reserve() { return grip != null ? 12f : 0f; }
+
+            // the tallest the window may be right now: what the user dragged it to, else the default, within the canvas
+            internal float CapHeight() { return HeightLimit(win, opt); }
 
             internal void SetFull(float h)
             {
@@ -1629,9 +1875,11 @@ namespace WarudoImporter
                 try
                 {
                     if (win == null || content == null) return;
-                    float vis = Mathf.Min(full, CapHeight());
+                    float res = Reserve();
+                    float vis = Mathf.Min(full + res, CapHeight());
                     ResizeKeepTop(win, vis, true);
-                    float max = Mathf.Max(0f, full - vis);
+                    view.offsetMin = new Vector2(0f, res);
+                    float max = Mathf.Max(0f, full - (vis - res));
                     scroll = Mathf.Clamp(scroll, 0f, max);
                     float w = win.rect.width;
                     lastW = w;
@@ -1663,7 +1911,7 @@ namespace WarudoImporter
 
             public void OnScroll(UnityEngine.EventSystems.PointerEventData e)
             {
-                float max = Mathf.Max(0f, full - win.rect.height);
+                float max = Mathf.Max(0f, full - (win.rect.height - Reserve()));
                 if (max <= 0.5f) return;
                 scroll = Mathf.Clamp(scroll - e.scrollDelta.y * 40f, 0f, max);
                 Apply();
@@ -1672,14 +1920,14 @@ namespace WarudoImporter
 
             internal void SeekFraction(float t)
             {
-                float max = Mathf.Max(0f, full - win.rect.height);
+                float max = Mathf.Max(0f, full - (win.rect.height - Reserve()));
                 scroll = Mathf.Clamp01(t) * max;
                 Apply();
             }
 
             internal void ShowRange(float top, float bottom)
             {
-                float vis = win.rect.height;
+                float vis = win.rect.height - Reserve();
                 if (top < opt.HeaderHeight + scroll) scroll = top - opt.HeaderHeight - 4f;
                 else if (bottom > vis + scroll) scroll = bottom - vis + 4f;
                 Apply();
@@ -1710,15 +1958,16 @@ namespace WarudoImporter
 
             void UpdateBar(float vis, float max)
             {
+                if (grip != null) grip.Show(full > opt.GripMin + 20f);
                 if (bar == null) return;
                 bool show = max > 0.5f;
                 if (bar.gameObject.activeSelf != show) bar.gameObject.SetActive(show);
                 if (!show) return;
                 float trackTop = opt.HeaderHeight + 3f;
-                float trackH = Mathf.Max(20f, vis - trackTop - 6f);
+                float trackH = Mathf.Max(20f, vis - trackTop - 14f);
                 bar.sizeDelta = new Vector2(BarW, trackH);
                 bar.anchoredPosition = new Vector2(-4f, -trackTop);
-                float viewH = vis - opt.HeaderHeight;
+                float viewH = vis - opt.HeaderHeight - Reserve();
                 float ext = Mathf.Max(1f, full - opt.HeaderHeight);
                 float hh = Mathf.Clamp(trackH * viewH / ext, 24f, trackH);
                 float t = scroll / max;
@@ -2409,15 +2658,8 @@ namespace WarudoImporter
                     Rect rr = root.rect;
                     float ctlTop = rr.yMax - b.y, ctlBottom = rr.yMax - a.y, chipX = cp.x - rr.xMin;
                     if (control.GetComponent<Slider>() != null) { ctlTop -= 7f; ctlBottom += 7f; }   // the row it sits in
-                    float bx = Mathf.Clamp(chipX - bw + 20f, 4f, Mathf.Max(4f, rr.width - bw - 4f));
-                    // below the control it explains, so neither it nor the heading above is covered
-                    float by = ctlBottom + 4f;
-                    if (by + bh > rr.height - 4f)
-                    {
-                        by = ctlTop - bh - 4f;
-                        if (by < 4f) by = Mathf.Max(4f, rr.height - bh - 4f);
-                    }
-                    bubble.anchoredPosition = new Vector2(bx, -by);
+                    Vector2 spot = BubbleSpot(root, ctlTop, ctlBottom, chipX, bw, bh);
+                    bubble.anchoredPosition = spot;
                     bubble.gameObject.SetActive(true);
                     bubble.SetAsLastSibling();
                     KeepOnScreen(bubble);
@@ -2540,6 +2782,125 @@ namespace WarudoImporter
             return rt;
         }
 
+        /// <summary>
+        /// Gives a list (a ScrollRect) the same slim visible scroll bar as a capped window: a 6 unit bar at its right edge
+        /// that hides while everything fits. The viewport is not narrowed. Safe to call twice. Returns the bar.
+        /// </summary>
+        public static Scrollbar AddScrollBar(ScrollRect list)
+        {
+            try
+            {
+                if (list == null) return null;
+                RectTransform host = list.transform as RectTransform;
+                Transform have = host.Find("Cap_ScrollBar");
+                if (have != null) return have.GetComponent<Scrollbar>();
+                GameObject b = new GameObject("Cap_ScrollBar", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Scrollbar));
+                RectTransform brt = (RectTransform)b.transform;
+                brt.SetParent(host, false);
+                brt.anchorMin = new Vector2(1f, 0f);
+                brt.anchorMax = new Vector2(1f, 1f);
+                brt.pivot = new Vector2(1f, 1f);
+                brt.offsetMin = new Vector2(-8f, 2f);
+                brt.offsetMax = new Vector2(-2f, -2f);
+                Image track = b.GetComponent<Image>();
+                track.color = new Color(1f, 1f, 1f, 0.10f);
+                GameObject h = new GameObject("Handle", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                RectTransform hrt = (RectTransform)h.transform;
+                hrt.SetParent(brt, false);
+                hrt.anchorMin = Vector2.zero;
+                hrt.anchorMax = Vector2.one;
+                hrt.offsetMin = Vector2.zero;
+                hrt.offsetMax = Vector2.zero;
+                Image hi = h.GetComponent<Image>();
+                hi.color = new Color(0.78f, 0.82f, 0.9f, 0.55f);
+                Scrollbar sb = b.GetComponent<Scrollbar>();
+                sb.handleRect = hrt;
+                sb.targetGraphic = hi;
+                sb.transition = Selectable.Transition.None;
+                sb.direction = Scrollbar.Direction.BottomToTop;
+                list.verticalScrollbar = sb;
+                list.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+                brt.SetAsLastSibling();
+                return sb;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[PluginChrome] scroll bar failed: " + e.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Makes a panel that lives next to a window (a popup window of its own, a child of the same canvas) follow it like a
+        /// <see cref="SidePanel"/> does: beside the window on the side with room, as tall as the window (at least minHeight),
+        /// inside the canvas. The panel can no longer be dragged by itself (turn its own drag component off) and gets no window
+        /// placer. Call it before EnsureCloseX on the panel.
+        /// </summary>
+        public static void FollowWindow(RectTransform panel, RectTransform window, float minHeight)
+        {
+            if (panel == null || window == null) return;
+            SidePanelFollower f = panel.GetComponent<SidePanelFollower>();
+            if (f == null) f = panel.gameObject.AddComponent<SidePanelFollower>();
+            f.window = window;
+            f.minHeight = minHeight;
+        }
+
+        // The spot for a "?" bubble of bw by bh, in the root's own top-left based coordinates (anchored position, y negative
+        // downwards). First choice: beside the root (right, else left) where no other plugin window or panel is and the
+        // canvas has room, level with the control. Else below the control, else above it, else wherever it fits.
+        internal static Vector2 BubbleSpot(RectTransform root, float ctlTop, float ctlBottom, float chipX, float bw, float bh)
+        {
+            Rect rr = root.rect;
+            try
+            {
+                Canvas cv = root.GetComponentInParent<Canvas>();
+                RectTransform crt = cv != null ? cv.rootCanvas.transform as RectTransform : null;
+                if (crt != null)
+                {
+                    List<Rect> others = new List<Rect>();
+                    for (int i = 0; i < crt.childCount; i++)
+                    {
+                        RectTransform c = crt.GetChild(i) as RectTransform;
+                        if (c == null || !c.gameObject.activeInHierarchy || c.Find(CloseXName) == null) continue;
+                        if (c != root) others.Add(CanvasRect(crt, c));
+                        SidePanelFollower[] kids = c.GetComponentsInChildren<SidePanelFollower>(false);
+                        for (int k = 0; k < kids.Length; k++)
+                            if ((RectTransform)kids[k].transform != root) others.Add(CanvasRect(crt, (RectTransform)kids[k].transform));
+                    }
+                    float by = Mathf.Clamp(ctlTop, 4f, Mathf.Max(4f, rr.height - bh - 4f));
+                    for (int side = 0; side < 2; side++)
+                    {
+                        float bx = side == 0 ? rr.width + 6f : -(bw + 6f);
+                        Vector3 a = crt.InverseTransformPoint(root.TransformPoint(new Vector3(rr.xMin + bx, rr.yMax - by - bh, 0f)));
+                        Vector3 z = crt.InverseTransformPoint(root.TransformPoint(new Vector3(rr.xMin + bx + bw, rr.yMax - by, 0f)));
+                        Rect cand = Rect.MinMaxRect(a.x, a.y, z.x, z.y);
+                        Rect cr = crt.rect;
+                        if (cand.xMin < cr.xMin + 2f || cand.xMax > cr.xMax - 2f || cand.yMin < cr.yMin + 2f || cand.yMax > cr.yMax - 2f) continue;
+                        bool hit = false;
+                        for (int k = 0; k < others.Count && !hit; k++) hit = cand.Overlaps(others[k]);
+                        if (!hit) return new Vector2(bx, -by);
+                    }
+                }
+            }
+            catch (Exception) { }
+            float x = Mathf.Clamp(chipX - bw + 20f, 4f, Mathf.Max(4f, rr.width - bw - 4f));
+            float y = ctlBottom + 4f;
+            if (y + bh > rr.height - 4f)
+            {
+                y = ctlTop - bh - 4f;
+                if (y < 4f) y = Mathf.Max(4f, rr.height - bh - 4f);
+            }
+            return new Vector2(x, -y);
+        }
+
+        static Rect CanvasRect(RectTransform crt, RectTransform r)
+        {
+            Vector3[] c = new Vector3[4];
+            r.GetWorldCorners(c);
+            Vector3 a = crt.InverseTransformPoint(c[0]), b = crt.InverseTransformPoint(c[2]);
+            return Rect.MinMaxRect(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y), Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
+        }
+
         /// <summary>Anchors a child so it stretches with its parent: distances in pixels from each edge.</summary>
         public static void Stretch(RectTransform rt, float left, float top, float right, float bottom)
         {
@@ -2589,8 +2950,17 @@ namespace WarudoImporter
                 if (top - h < cr.yMin + Margin) top = cr.yMin + Margin + h;
                 top = Mathf.Min(top, cr.yMax - Margin);
                 if (Mathf.Abs(self.rect.height - h) > 0.01f) self.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, h);
-                // back into the window's own space (its top-left is the anchor)
-                self.anchoredPosition = new Vector2(x - wLeft, top - wTop);
+                if (self.parent == window)
+                    // back into the window's own space (its top-left is the anchor)
+                    self.anchoredPosition = new Vector2(x - wLeft, top - wTop);
+                else
+                {
+                    // a popup window of its own on the same canvas
+                    Vector3 lp = self.localPosition;
+                    lp.x = x + self.pivot.x * w;
+                    lp.y = top - (1f - self.pivot.y) * h;
+                    self.localPosition = lp;
+                }
             }
         }
 
